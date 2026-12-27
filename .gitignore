@@ -1,0 +1,10 @@
+.env
+.env.*
+data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.sha256
+*.log
+node_modules/

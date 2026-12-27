@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {trialReport} from './trial.mjs';
 export function createStore(filename,token){
 const db=new DatabaseSync(filename);
 db.exec('CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, data TEXT NOT NULL, delivery_seen TEXT); CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT)');
@@ -65,16 +66,17 @@ const pending=new Set(),errors={},retryAfter={};
 async function getWB(host,path,body){
  const r=await fetch('https://'+host+'.wildberries.ru'+path,{method:body?'POST':'GET',redirect:'error',headers:{Authorization:token,'Content-Type':'application/json'},body:body?(host==='finance-api'?JSON.stringify(body).replace(/\"rrdId\":\"(\d+)\"/,'\"rrdId\":$1'):JSON.stringify(body)):undefined,signal:timeout(45000)});
  if(r.status===204)return [];
- if(!r.ok)throw Error('WB '+r.status);
+ if(!r.ok)throw Object.assign(Error('WB '+r.status),{retry:Number(r.headers.get('X-Ratelimit-Retry')||r.headers.get('Retry-After'))||0});
  if(host==='finance-api')return JSON.parse((await r.text()).replace(/("rrdId"\s*:\s*)(\d+)/g,'$1"$2"'));
  return r.json()
 }
 async function collect(k,minutes,fn){
  const cached=value(k);
- if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||(!(k==='finance'&&cached?.version!==2)&&Date.now()-(cached?.time||0)<minutes*60000))return;
+ const upgrade=(k==='finance'&&cached?.version!==3)||(k==='sales'&&cached?.version!==2);
+ if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||(!upgrade&&Date.now()-(cached?.time||0)<minutes*60000))return;
  pending.add(k);
  try{const data=await fn();meta.run(k,JSON.stringify({...data,time:Date.now()}));delete errors[k]}
- catch(e){errors[k]=/^WB \d+$/.test(e.message)?e.message:'Проверьте связь с WB';if(k==='finance'&&['WB 429','WB 403'].includes(e.message))retryAfter[k]=Date.now()+12*3600000}
+ catch(e){errors[k]=/^WB \d+$/.test(e.message)?e.message:'Проверьте связь с WB';if(e.message==='WB 429')retryAfter[k]=Date.now()+Math.max(60,e.retry||120)*1000;if(k==='finance'&&e.message==='WB 403')retryAfter[k]=Date.now()+12*3600000}
  finally{pending.delete(k)}
 }
 function refreshData(){
@@ -103,13 +105,13 @@ function refreshData(){
  for(;;){
  const a=await getWB('statistics-api','/api/v1/supplier/sales?dateFrom='+encodeURIComponent(cursor));
  if(!Array.isArray(a))throw Error();
- for(const s of a)if(['S','R'].includes(s.saleID?.[0]))list.set(s.saleID,{date:s.date.slice(0,10),id:s.nmId,article:s.supplierArticle,sign:s.saleID[0]==='S'?1:-1,sum:Math.abs(s.priceWithDisc),pay:Math.abs(s.forPay)});
+ for(const s of a)if(['S','R'].includes(s.saleID?.[0]))list.set(s.saleID,{date:s.date.slice(0,10),stamp:s.date,id:s.nmId,article:s.supplierArticle,srid:s.srid||'',saleId:s.saleID,buyer:s.finishedPrice>0?s.finishedPrice:null,sign:s.saleID[0]==='S'?1:-1,sum:Math.abs(s.priceWithDisc),pay:Math.abs(s.forPay)});
  if(a.length<80000)break;
  if(cursor===a.at(-1).lastChangeDate)throw Error();cursor=a.at(-1).lastChangeDate;await wait(61000)}
- return {list:[...list.values()]}
+ return {list:[...list.values()],version:2}
  }),
  collect('finance',60,async()=>{
- const start=day(89),end=day(),rows=[],dates=new Set();let cursor='0',count=0;
+ const start=day(89),end=day(),rows=[],details=[],dates=new Set();let cursor='0',count=0;
  for(;;){
  const page=await getWB('finance-api','/api/finance/v1/sales-reports/detailed',{dateFrom:start,dateTo:end,period:'daily',limit:100000,rrdId:cursor});
  if(!Array.isArray(page))throw Error();
@@ -121,6 +123,13 @@ function refreshData(){
  dates.add(date);
  const commission=r.vw==null||r.vwNds==null?null:Number(r.vw)+Number(r.vwNds);
  const sign=r.docTypeName==='Продажа'?1:r.docTypeName==='Возврат'?-1:0;
+ const number=v=>v==null||v===''?null:Number.isFinite(Number(v))?Number(v):null;
+ const fee=commission==null||!sign?null:sign*Math.abs(commission);
+ details.push({id:Number(r.nmId)||0,srid:r.srid||'',date,stamp:r.saleDt||'',sign,
+   article:r.vendorCode||'',title:r.title||'',currency:r.currency||'',
+   logistics:number(r.deliveryService),transport:number(r.rebillLogisticCost),storage:number(r.paidStorage),
+   commission:fee,acquiring:sign&&number(r.acquiringFee)!=null?sign*Math.abs(number(r.acquiringFee)):null,
+   retail:number(r.retailAmount),pay:number(r.forPay)});
  if(commission!=null&&!Number.isFinite(commission))throw Error();
  if(logistics||storage||sign&&commission!=null)rows.push({date,id:Number(r.nmId)||0,logistics,storage,commission:sign&&commission!=null?sign*Math.abs(commission):null,sign,currency:r.currency||'RUB'})
  }
@@ -129,7 +138,7 @@ function refreshData(){
  if(!/^\d+$/.test(next)||BigInt(next)<=BigInt(cursor))throw Error();
  cursor=next;await wait(61000)
  }
- return {rows,start,end,count,dates:[...dates],version:2}
+ return {rows,details,start,end,count,dates:[...dates],version:3}
  }),
  collect('media',360,async()=>({list:(await (await fetch('https://cdn.wbbasket.ru/api/v3/upstreams',{signal:timeout(9000)})).json()).recommend.mediabasket_route_map[0].hosts.filter(h=>/^basket-\d+\.(wbcontent\.net|wbbasket\.ru)$/.test(h.host))}))
  ])
@@ -146,6 +155,7 @@ return {
  },
  stop(){stopped=true;controller.abort();intervals.forEach(clearInterval);const close=setInterval(()=>{if(!pending.size&&!busy){clearInterval(close);db.close()}},500);close.unref()},async serve(req,pathName,send){
 if(req.method==='GET'){
+ if(pathName==='/api/trial')return send(200,trialReport(value('sales'),value('finance'),errors));
 if(pathName==='/api/state'){
  const times=Object.fromEntries(['funnel','media','prices','sales','finance'].map(k=>[k,db.prepare("SELECT json_extract(value,'$.time') t FROM meta WHERE key=?").get(k)?.t]));
  return send(200,{today:day(),times,errors:{...errors,ship:lastError},pending:[...pending],busy,orders:state.orders.map(o=>({...o,...card(o.nmId)})),sync:state.lastSync,settings:value('inputs')||{costs:{},ads:{}}})

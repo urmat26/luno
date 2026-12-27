@@ -3,7 +3,8 @@ const $=id=>document.getElementById(id), e=x=>String(x??'').replaceAll('&','&amp
 const shapes={home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',sales:'M3 3v18h18M6 15l5-6 4 3 6-8M16 4h5v5',funnel:'M2 4h20l-8 9v6l-4 2v-8z',goods:'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7 5l9 5',ship:'M2 17V5h12v12H8M14 9h4l4 5v3h-2M14 17h2M8 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',cost:'M5 2h14v20H5zM8 6h8M8 11h1m3 0h1m3 0h.1M8 15h1m3 0h1m3 0h.1M8 19h1m3 0h4',ads:'M3 9l17-6v16L3 13ZM6 14l2 7h4l-2-6',settings:'M12 3a9 9 0 1 0 .1 0M12 11v6M12 7v1',refresh:'M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6M21 13a9 9 0 0 1-16 5l-2-3M3 21v-6h6',money:'M3 5h18v14H3zM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0M6 12h.1M18 12h.1',back:'M3 9h11a6 6 0 0 1 0 12H9M9 3L3 9l6 6'};
 const icon=k=>'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+shapes[k]+'"/></svg>';
 shapes.units='M3 20V8h4v12zM10 20V3h4v17zM17 20V12h4v8z';
-const pages={home:'Обзор',sales:'Продажи',funnel:'Воронка',goods:'Цены и остатки',ship:'Отправления',units:'Юнит-экономика',cost:'Себестоимость',ads:'Реклама',settings:'Данные и расчёты'};
+shapes.trial='M5 3h14v18H5zM8 8h8M8 12h8M8 16h5';
+const pages={home:'Обзор',sales:'Продажи',funnel:'Воронка',goods:'Цены и остатки',ship:'Отправления',units:'Юнит-экономика',cost:'Себестоимость',trial:'Пробный отчёт',ads:'Реклама',settings:'Данные и расчёты'};
 const num=(n,d=0)=>n==null||!Number.isFinite(n)?'—':n.toLocaleString('ru-RU',{maximumFractionDigits:d}),rub=n=>n==null?'—':num(n,2)+' ₽',pct=(x,y)=>x!=null&&y>0?num(x*100/y,1)+'%':'—',sum=(a,k)=>a.reduce((s,x)=>s+(x[k]||0),0),date=(x,full=false)=>x?new Date(x).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'short',...(full?{hour:'2-digit',minute:'2-digit'}:{})}):'—';
 let data={},cache={},items={},all=[],sales=[],period=30,end='',start='',page='home',filter='',q='',sort='',supply='',single=false,pg=0,visible=[],exportRows=[],headers=[],lastRender='',inflight=false,chartKey='net',orderList=[],limit=30;
 const shift=(s,n)=>new Date(Date.parse(s)+n*86400000).toISOString().slice(0,10);
@@ -336,6 +337,48 @@ function dates(){
  dialog('Период продаж','<form id="range"><div class="forms"><label>С<input type="date" name="from" required min="'+lo+'" max="'+data.today+'" value="'+start+'"></label><label>По<input type="date" name="until" required min="'+lo+'" max="'+data.today+'" value="'+end+'"></label></div><button class="primary">Применить</button></form>');
  $('range').onsubmit=ev=>{ev.preventDefault();let f=ev.target;if(f.from.value>f.until.value)return alert('Проверьте порядок дат');start=f.from.value;end=f.until.value;period=0;$('modal').close();pg=0;build();render()}
 }
+let trialData=null,trialLoading=false,trialLoadedAt=0,trialError='',trialMode='sales';
+async function readTrial(){
+ if(trialLoading)return;
+ trialLoading=true;trialError='';
+ try{trialData=await api('trial')}
+ catch{trialError='Не удалось загрузить пробный отчёт.'}
+ finally{trialLoading=false;trialLoadedAt=Date.now();if(page==='trial'&&!$('modal').open)render()}
+}
+function trialView(){
+ if(!trialData)return empty(trialError||'Загружаем пробный отчёт WB…');
+ const d=trialData,currency=d.currency,amount=n=>n==null||d.mixedCurrency?'—':num(n,2)+(currency?' '+currency:'');
+ const rows=d.rows.filter(r=>r.date>=start&&r.date<=end).map(r=>({...r,title:r.title||items[r.id]?.title||'',article:r.article||items[r.id]?.article||''}));
+ const sold=rows.filter(r=>r.sign===1),selected=rows.filter(r=>(trialMode==='all'||r.sign===(trialMode==='returns'?-1:1))&&search(r));
+ const average=(a,get)=>{const v=a.map(get).filter(x=>x!=null&&Number.isFinite(x));return v.length?v.reduce((s,x)=>s+x,0)/v.length:null};
+ const cost=(r,k)=>r.costs[k]?.value??null;
+ const showCost=(r,k)=>{const v=r.costs[k];return v?amount(v.value)+'<small>'+({direct:'По ID заказа',week:'Среднее за неделю',month:'Среднее за месяц',estimated:'Сумма и распределение'}[v.kind]||'Оценка')+'</small>':'—'};
+ const grouped=new Map();
+ for(const r of sold.filter(search)){const a=grouped.get(r.id)||[];a.push(r);grouped.set(r.id,a)}
+ const summary=[...grouped.values()].sort((a,b)=>b.length-a.length);
+ const warnings=(!d.financeReady?notice('Детализация WB ещё не загружена. Расходы пока недоступны. Проверьте категорию «Финансы» и повторите обновление.'):'')+
+ (!d.salesReady?notice('Обновляем статистику продаж для времени и цены покупателя.'):'')+
+ (d.errors.finance||d.errors.sales?notice('Ошибки WB: '+e([d.errors.finance,d.errors.sales].filter(Boolean).join(' · '))):'')+
+ (d.mixedCurrency?notice('В отчёте несколько валют. Денежные значения скрыты до разделения валют.'):'')+
+ (!currency?notice('Валюта финансового отчёта не определена. Суммы без обозначения валюты.'):'')+
+ (d.unallocated?notice('Не удалось распределить строк расходов · '+num(d.unallocated)+'. Они не включены в средние.'):'');
+ const tiles=cards(tile('Продажи',num(sold.length),'По выбранным датам','sales',true),tile('Средняя цена покупателя',amount(average(sold,r=>r.buyer)),'Только известные цены','money'),tile('Возвраты',num(rows.length-sold.length),'Отдельные операции','back'),tile('Артикулы',num(grouped.size),'С продажами','goods'));
+ const summaryTable=section('Средние по товарам',table(['Товар','Продаж','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB'],summary.slice(0,100).map(a=>tr([
+  product(items[a[0].id]||a[0]),num(a.length),amount(average(a,r=>r.buyer)),amount(average(a,r=>r.seller)),
+  ...['logistics','transport','storage','commission'].map(k=>{const n=a.filter(r=>cost(r,k)!=null).length;return amount(average(a,r=>cost(r,k)))+'<small>'+n+' из '+a.length+' операций</small>'})
+ ])))+'<small>Среднее арифметическое по известным значениям выбранного периода. Показаны первые 100 артикулов по числу продаж.</small>');
+ headers=['Дата и время МСК','Товар','Операция','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB','Эквайринг','Источник'];
+ exportRows=selected.map(r=>[r.stamp,r.id,r.article,r.title,r.sign===1?'Продажа':'Возврат',r.buyer,r.seller,...['logistics','transport','storage','commission','acquiring'].map(k=>cost(r,k)),currency||'']);
+ selected.sort((a,b)=>b.stamp.localeCompare(a.stamp));
+ const controls=options('trialMode',[['sales','Продажи'],['returns','Возвраты'],['all','Все операции']],trialMode);
+ const detailList=list('Операции поштучно',controls,selected,r=>tr([
+  '<b>'+e(r.stamp?r.stamp.replace('T',' ').replace(/:..$/,''):'—')+'</b><small>'+e(r.source)+'</small>',
+  product(items[r.id]||r),r.sign===1?'Продажа':'Возврат',amount(r.buyer),amount(r.seller),
+  ...['logistics','transport','storage','commission','acquiring'].map(k=>showCost(r,k))
+ ]));
+ return warnings+tiles+notice('По ID заказа — связь по srid и артикулу WB. При отсутствии связи расходы распределяются поровну по продажам артикула за неделю, затем за месяц. Хранение без артикула распределяется по продажам магазина. Логистика включает доставку покупателю. Перевозка и обработка — отдельное возмещение затрат WB. Пробный расчёт не меняет юнит-экономику.')+
+ '<div class="gap">'+summaryTable+'</div><div class="gap">'+detailList+'</div>';
+}
 function render(){
  headers=[];exportRows=[];
  $('heading').textContent=pages[page];document.title=pages[page]+' · Lumo';
@@ -344,14 +387,16 @@ function render(){
  $('actions').innerHTML=['settings','ship','funnel','goods'].includes(page)?'':'<div class="tabs">'+[7,14,30,90].map(n=>'<button data-period="'+n+'" class="'+(period===n?'selected':'')+'">'+n+' дн.</button>').join('')+'</div><button id="dates">'+date(start)+' — '+date(end)+'</button>';
  const errors=Object.entries(data.errors).filter(([k,v])=>v).map(([k,v])=>({funnel:'Воронка',prices:'Прайс',sales:'Продажи',ship:'Поставки',media:'Фото'}[k]+' · '+v));
  $('warning').textContent=errors.length?errors.join(' / ')+'. Показаны последние доступные данные.':'';
- $('view').innerHTML=(!cache.sales&&['home','sales','cost'].includes(page))?empty('Ожидаем статистику продаж WB'):({home:overview,units:unitReport,sales:overview,goods:catalog,cost:catalog,funnel:catalog,ads,ship:shipments,settings})[page]();
+ $('view').innerHTML=(!cache.sales&&['home','sales','cost'].includes(page))?empty('Ожидаем статистику продаж WB'):({home:overview,units:unitReport,sales:overview,goods:catalog,cost:catalog,trial:trialView,funnel:catalog,ads,ship:shipments,settings})[page]();
+ if(page==='trial'&&!trialLoading&&Date.now()-trialLoadedAt>120000)readTrial();
+ if($('trialMode'))$('trialMode').onchange=ev=>{trialMode=ev.target.value;pg=0;render()};
  if(page==='units'&&!unitLoading&&!unitError&&Date.now()-unitLoadedAt>60000)readUnits();
  if($('q'))$('q').oninput=ev=>{q=ev.target.value;let pos=ev.target.selectionStart;pg=0;render();$('q').focus({preventScroll:true});$('q').setSelectionRange(pos,pos)};
  if($('adsForm'))$('adsForm').onsubmit=ev=>{ev.preventDefault();let a=[...new FormData(ev.target).values()].map(x=>x===''?null:+x);if(a.every(x=>x===null))return toast('Заполните хотя бы одно поле');save('ads',start+'_'+end,a)};
  if($('csv'))$('csv').onclick=download;
 }
 function download(){
- let h=page==='ship'?['Товар','WB','Артикул продавца','Шт.','Статус','МСК','Поставка','Задание']:page==='units'?['Артикул продавца','WB',...headers.slice(1)]:page==='sales'?headers:['Товар','WB','Артикул продавца',...headers.slice(1)];
+ let h=page==='trial'?['Дата МСК','WB','Артикул','Название','Операция','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB','Эквайринг','Валюта']:page==='ship'?['Товар','WB','Артикул продавца','Шт.','Статус','МСК','Поставка','Задание']:page==='units'?['Артикул продавца','WB',...headers.slice(1)]:page==='sales'?headers:['Товар','WB','Артикул продавца',...headers.slice(1)];
  let csv=[h,...exportRows].map(r=>r.map(x=>'"'+(typeof x==='number'?String(Math.round(x*100)/100).replace('.',','):String(x??'').replace(/^[\s]*[=+@-]/,"'$&")).replaceAll('"','""')+'"').join(';')).join('\r\n');
  let a=document.createElement('a');a.download='Lumo-'+page+'-'+data.today+'.csv';a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
@@ -380,14 +425,14 @@ document.addEventListener('pointermove',ev=>{const tip=document.querySelector('.
 async function load(force=false){
  if(inflight)return;inflight=true;
  try{
- if(force){await api('sync',{});if(page==='units')await readUnits();toast('Запрошено обновление. Отчёты учитывают лимиты WB.')}
+ if(force){await api('sync',{});if(page==='units')await readUnits();if(page==='trial')await readTrial();toast('Запрошено обновление. Отчёты учитывают лимиты WB.')}
  let s=await api('state');
  const key=JSON.stringify([s.today,s.sync,s.times,s.errors,s.pending,s.settings]);
  $('stamp').innerHTML='<span class="dot"></span>WB · '+(s.busy?'синхронизация':date(s.sync,true))+'<small>Отправления · МСК</small>';
  if(page==='units'&&!unitLoading&&!$('modal').open&&!document.activeElement?.matches('input,select')&&Date.now()-unitLoadedAt>120000)readUnits();
  if(!force&&key===lastRender){warning.textContent=warning.textContent.startsWith('Не удалось обновить')?'':warning.textContent;return}
  if($('modal').open||document.activeElement?.matches('input,select')||($('adsForm')&&page==='ads'&&lastRender))return;
- await Promise.all(Object.keys(s.times).map(async k=>{if(s.times[k]&&cache[k]?.time!==s.times[k])cache[k]=await api(k)}));
+ await Promise.all(Object.keys(s.times).map(async k=>{if(k!=='finance'&&s.times[k]&&cache[k]?.time!==s.times[k])cache[k]=await api(k)}));
  data=s;if(!end||period){end=s.today;start=shift(end,1-period)}
  lastRender=key;build();render()
  }catch(err){console.error(err);$('warning').textContent='Не удалось обновить кабинет. Проверьте локальный сервер.'}finally{inflight=false}

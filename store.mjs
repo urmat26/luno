@@ -160,7 +160,7 @@ if(pathName==='/api/state'){
  if(v===null)delete s[type][id];
  else{
  if(type==='unit'&&Array.isArray(v)&&(v[2]>100||v[5]>100))return send(400,{});
- if(!Array.isArray(v)||!(type==='unit'?[6,7].includes(v.length):v.length===(type==='costs'?4:9))||v.some((n,i)=>!(type!=='costs'&&n===null)&&(!Number.isFinite(n)||(n<0&&!(type==='ads'&&i===8))||Math.abs(n)>1e12)))return send(400,{});
+ if(!Array.isArray(v)||!(type==='unit'?[6,7,8].includes(v.length):v.length===(type==='costs'?4:9))||v.some((n,i)=>!(type!=='costs'&&n===null)&&(!Number.isFinite(n)||(n<0&&!(type==='ads'&&i===8))||Math.abs(n)>1e12)))return send(400,{});
  s[type][id]=v
  }}
  meta.run('inputs',JSON.stringify(s));return send(200,s)

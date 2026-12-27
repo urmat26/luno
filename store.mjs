@@ -61,17 +61,19 @@ async function sync(){
 
 const wait=async ms=>{if(stopped)throw Error();await new Promise(r=>setTimeout(r,ms));if(stopped)throw Error()};
 const day=(d=0)=>new Date(Date.now()+10800000-d*86400000).toISOString().slice(0,10);
-const pending=new Set(),errors={};
+const pending=new Set(),errors={},retryAfter={};
 async function getWB(host,path,body){
- const r=await fetch('https://'+host+'.wildberries.ru'+path,{method:body?'POST':'GET',redirect:'error',headers:{Authorization:token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:timeout(45000)});
+ const r=await fetch('https://'+host+'.wildberries.ru'+path,{method:body?'POST':'GET',redirect:'error',headers:{Authorization:token,'Content-Type':'application/json'},body:body?(host==='finance-api'?JSON.stringify(body).replace(/\"rrdId\":\"(\d+)\"/,'\"rrdId\":$1'):JSON.stringify(body)):undefined,signal:timeout(45000)});
+ if(r.status===204)return [];
  if(!r.ok)throw Error('WB '+r.status);
+ if(host==='finance-api')return JSON.parse((await r.text()).replace(/("rrdId"\s*:\s*)(\d+)/g,'$1"$2"'));
  return r.json()
 }
 async function collect(k,minutes,fn){
- if(stopped||!token||pending.has(k)||Date.now()-(value(k)?.time||0)<minutes*60000)return;
+ if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||Date.now()-(value(k)?.time||0)<minutes*60000)return;
  pending.add(k);
  try{const data=await fn();meta.run(k,JSON.stringify({...data,time:Date.now()}));delete errors[k]}
- catch(e){errors[k]=/^WB \d+$/.test(e.message)?e.message:'Проверьте связь с WB'}
+ catch(e){errors[k]=/^WB \d+$/.test(e.message)?e.message:'Проверьте связь с WB';if(k==='finance'&&['WB 429','WB 403'].includes(e.message))retryAfter[k]=Date.now()+12*3600000}
  finally{pending.delete(k)}
 }
 function refreshData(){
@@ -105,6 +107,26 @@ function refreshData(){
  if(cursor===a.at(-1).lastChangeDate)throw Error();cursor=a.at(-1).lastChangeDate;await wait(61000)}
  return {list:[...list.values()]}
  }),
+ collect('finance',60,async()=>{
+ const start=day(89),end=day(),rows=[],dates=new Set();let cursor='0',count=0;
+ for(;;){
+ const page=await getWB('finance-api','/api/finance/v1/sales-reports/detailed',{dateFrom:start,dateTo:end,period:'daily',limit:100000,rrdId:cursor});
+ if(!Array.isArray(page))throw Error();
+ for(const r of page){
+ count++;
+ const date=String(r.rrDate||'').slice(0,10);
+ const logistics=Number(r.deliveryService||0),storage=Number(r.paidStorage||0);
+ if(!/^\d{4}-\d\d-\d\d$/.test(date)||!Number.isFinite(logistics)||!Number.isFinite(storage))throw Error();
+ dates.add(date);
+ if(logistics||storage)rows.push({date,id:Number(r.nmId)||0,logistics,storage,currency:r.currency||'RUB'})
+ }
+ if(!page.length)break;
+ const next=String(page.at(-1).rrdId);
+ if(!/^\d+$/.test(next)||BigInt(next)<=BigInt(cursor))throw Error();
+ cursor=next;await wait(61000)
+ }
+ return {rows,start,end,count,dates:[...dates]}
+ }),
  collect('media',360,async()=>({list:(await (await fetch('https://cdn.wbbasket.ru/api/v3/upstreams',{signal:timeout(9000)})).json()).recommend.mediabasket_route_map[0].hosts.filter(h=>/^basket-\d+\.(wbcontent\.net|wbbasket\.ru)$/.test(h.host))}))
  ])
 }
@@ -116,17 +138,17 @@ sync();refreshData();
 return {
  economics(){
   const sales=value('sales');
-  return {sales:sales?.list,time:sales?.time,settings:value('inputs')||{costs:{},ads:{}},error:errors.sales||''}
+  return {finance:value('finance'),financeError:errors.finance||'',sales:sales?.list,time:sales?.time,settings:value('inputs')||{costs:{},ads:{}},error:errors.sales||''}
  },
  stop(){stopped=true;controller.abort();intervals.forEach(clearInterval);const close=setInterval(()=>{if(!pending.size&&!busy){clearInterval(close);db.close()}},500);close.unref()},async serve(req,pathName,send){
 if(req.method==='GET'){
 if(pathName==='/api/state'){
- const times=Object.fromEntries(['funnel','media','prices','sales'].map(k=>[k,db.prepare("SELECT json_extract(value,'$.time') t FROM meta WHERE key=?").get(k)?.t]));
+ const times=Object.fromEntries(['funnel','media','prices','sales','finance'].map(k=>[k,db.prepare("SELECT json_extract(value,'$.time') t FROM meta WHERE key=?").get(k)?.t]));
  return send(200,{today:day(),times,errors:{...errors,ship:lastError},pending:[...pending],busy,orders:state.orders.map(o=>({...o,...card(o.nmId)})),sync:state.lastSync,settings:value('inputs')||{costs:{},ads:{}}})
  }
- if(/^\/api\/(prices|media|sales|funnel)$/.test(pathName))return send(200,value(pathName.slice(5))||{});
+ if(/^\/api\/(prices|media|sales|funnel|finance)$/.test(pathName))return send(200,value(pathName.slice(5))||{});
  }
- if(req.method==='POST'&&req.headers.origin==='http://'+req.headers.host&&req.headers['x-requested-with']==='lumo'){
+ if(req.method==='POST'&&req.headers['x-requested-with']==='lumo'){
  if(pathName==='/api/sync'){if(!busy&&Date.now()-Date.parse(state.lastSync||'2000')>30000)sync();refreshData();return send(202,{})}
  if(pathName==='/api/inputs'){
  let raw='';for await(const part of req){raw+=part;if(raw.length>2000000)return send(413,{})}
@@ -138,7 +160,7 @@ if(pathName==='/api/state'){
  if(v===null)delete s[type][id];
  else{
  if(type==='unit'&&Array.isArray(v)&&(v[2]>100||v[5]>100))return send(400,{});
- if(!Array.isArray(v)||v.length!==(type==='costs'?4:type==='unit'?6:9)||v.some((n,i)=>!(type!=='costs'&&n===null)&&(!Number.isFinite(n)||(n<0&&!(type==='ads'&&i===8))||Math.abs(n)>1e12)))return send(400,{});
+ if(!Array.isArray(v)||!(type==='unit'?[6,7].includes(v.length):v.length===(type==='costs'?4:9))||v.some((n,i)=>!(type!=='costs'&&n===null)&&(!Number.isFinite(n)||(n<0&&!(type==='ads'&&i===8))||Math.abs(n)>1e12)))return send(400,{});
  s[type][id]=v
  }}
  meta.run('inputs',JSON.stringify(s));return send(200,s)

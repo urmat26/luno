@@ -167,7 +167,7 @@ function unitModel(shop,from,to){
  const cfg=shop.settings||{},range=from+'_'+to;
  const a=[...(cfg.unit?.[range]||Array(6).fill(null))];
  a[4]??=cfg.ads?.[range]?.[0]??null;
- const [ship,back,tax,other,ads,target]=a;
+ const [ship,back,tax,other,ads,target,storage]=a;
  const lines=new Map();
  for(const o of shop.sales||[]){
  if(o.date<from||o.date>to)continue;
@@ -178,7 +178,11 @@ function unitModel(shop,from,to){
  }
  const rows=[...lines.values()];
  const units=sum(rows,'count')-sum(rows,'returns'),sales=sum(rows,'count'),ret=sum(rows,'returns'),revenue=sum(rows,'rev')/100;
- const ready=!!shop.time&&rows.length>0&&(!sales||ship!=null)&&(!ret||back!=null)&&[tax,other,ads].every(x=>x!=null);
+ const f=shop.finance, financialRows=(f?.rows||[]).filter(r=>r.date>=from&&r.date<=to);
+ const auto=!!f?.time&&f.start<=from&&f.end>=to&&f.count>0&&f.dates?.some(d=>d>=from&&d<=to)&&!shop.financeError&&financialRows.every(r=>r.currency==='RUB');
+ const ready=!!shop.time&&rows.length>0&&(auto||((!sales||ship!=null)&&(!ret||back!=null)&&storage!=null))&&[tax,other,ads].every(x=>x!=null);
+ const assigned=new Map();let commonLog=0,commonStore=0;
+ for(const r of financialRows){if(lines.has(r.id)){const v=assigned.get(r.id)||[0,0];v[0]+=r.logistics;v[1]+=r.storage;assigned.set(r.id,v)}else{commonLog+=r.logistics;commonStore+=r.storage}}
  const allocation=sum(rows.map(r=>({base:Math.max(0,r.rev)})),'base');
  for(const t of rows){
  const share=allocation>0?Math.max(t.rev,0)/allocation:(t.count+t.returns)/(sales+ret);
@@ -187,20 +191,23 @@ function unitModel(shop,from,to){
  t.cost=c?c[0]+c[1]*c[2]:null;
  t.variable=c?t.cost*t.units+c[3]*t.count:null;
  t.contribution=c?t.pay-t.variable:null;
- t.overhead=ready?(ship||0)*t.count+(back||0)*t.returns+share*(other+ads+Math.max(0,revenue)*tax/100):null;
+ const actual=assigned.get(t.id)||[0,0];
+ t.logistics=auto?actual[0]+share*commonLog:(ship==null&&back==null?null:(ship||0)*t.count+(back||0)*t.returns);
+ t.storage=auto?actual[1]+share*commonStore:storage==null?null:share*storage;
+ t.overhead=ready?t.logistics+t.storage+share*(other+ads+Math.max(0,revenue)*tax/100):null;
  t.result=c&&ready?t.contribution-t.overhead:null;
  t.before=perUnit(t.pay,t.units);t.price=perUnit(t.rev,t.units);
  t.limit=ready&&target!=null?perUnit(t.pay-t.overhead-(c?.[3]||0)*t.count-t.rev*target/100,t.units):null;
  t.unitProfit=perUnit(t.result,t.units)
  }
- return {id:shop.id,label:shop.label,time:shop.time,error:shop.error,rows,inputs:a,ready,units,ret,sales}
+ return {id:shop.id,label:shop.label,time:shop.time,error:shop.error,rows,inputs:a,ready,auto,financeError:shop.financeError,units,ret,sales}
 }
 function unitSum(rows){
  const n=sum(rows,'count'),ret=sum(rows,'returns'),units=n-ret,rev=sum(rows,'rev'),pay=sum(rows,'pay');
  const filled=rows.filter(t=>t.cost!=null).length,complete=rows.length>0&&filled===rows.length;
  const contribution=complete?sum(rows,'contribution'):null;
  const result=complete&&rows.every(t=>t.result!=null)?sum(rows,'result'):null;
- return {n,ret,units,rev,pay,price:perUnit(rev,units),before:perUnit(pay,units),diff:rev-pay,filled,contribution,result,unitProfit:perUnit(result,units),margin:pct(result,rev),returnRate:pct(ret,n)}
+ return {n,ret,units,rev,pay,logistics:rows.every(t=>t.logistics!=null)?sum(rows,'logistics'):null,storage:rows.every(t=>t.storage!=null)?sum(rows,'storage'):null,price:perUnit(rev,units),before:perUnit(pay,units),diff:rev-pay,filled,contribution,result,unitProfit:perUnit(result,units),margin:pct(result,rev),returnRate:pct(ret,n)}
 }
 async function readUnits(){
  if(unitLoading)return;
@@ -217,34 +224,34 @@ function unitReport(){
  const rows=chosen.flatMap(s=>s.rows),stats=unitSum(rows);
  const missing=chosen.filter(s=>!s.time||s.error);
  const choose='<div class="tags unitSwitch">'+[['all','Все магазины'],...group.map(s=>[String(s.id),s.label])].map(([k,t])=>'<button class="'+(unitScope===k?'primary':'')+'" data-unitshop="'+k+'">'+e(t)+'</button>').join('')+'</div>';
- const warnings=(unitError?'<div class="notice">'+e(unitError)+'</div>':'')+(missing.length?'<div class="notice">Нет свежих данных · '+missing.map(s=>e(s.label)).join(', ')+'. Показаны только доступные операции.</div>':'');
+ const warnings=(unitError?'<div class="notice">'+e(unitError)+'</div>':'')+(missing.length?'<div class="notice">Нет свежих данных · '+missing.map(s=>e(s.label)).join(', ')+'. Показаны только доступные операции.</div>':'')+chosen.filter(s=>s.financeError).map(s=>'<div class="notice">'+e(s.label)+' · Финансовый API: '+e(s.financeError)+'. Проверьте категорию «Финансы» у токена. Можно указать расходы вручную.</div>').join('');
  if(!rows.length)return choose+warnings+empty('В этом периоде нет загруженных продаж и возвратов.');
  const kpis=cards(tile('От WB на единицу ≈',rub(stats.before),'До закупки и расходов','money',true),tile('Цена за единицу',rub(stats.price),'С учётом возвратов','goods'),tile('Продажи − возвраты',num(stats.units),num(stats.n)+' продаж − '+num(stats.ret)+' возвратов','ship'),tile('Результат на единицу',rub(stats.unitProfit),stats.result==null?'Заполните расходы':'Маржа · '+stats.margin,'sales'));
  const summary=(label,v,time,total=false)=>tr(['<b>'+e(label)+'</b>'+(time?'<small>Обновлено '+date(time,true)+'</small>':''),num(v.n),num(v.ret),num(v.units),rub(v.rev),rub(v.pay),'<b>'+rub(v.before)+'</b>',rub(v.contribution),rub(v.result),v.margin]);
  const grid=section('Сравнение магазинов',table(['Магазин','Продажи','Возвраты','Итого, шт.','Выручка','Выплата ≈','WB / шт.','Вклад','Результат ≈','Маржа'],[...chosen.filter(s=>s.time).map(s=>summary(s.label,unitSum(s.rows),s.time)),...(chosen.length>1?[summary(missing.length?'По доступным данным':'Всего',stats)]:[])]));
  const breakRow=(l,v)=>'<div class="row compact"><span>'+l+'</span><b>'+v+'</b></div>';
- const detailBox=section('На одну единицу',breakRow('Выручка после возвратов',rub(stats.price))+breakRow('Разница с выплатой WB',rub(perUnit(stats.diff,stats.units)))+breakRow('Остаётся до расходов',rub(stats.before))+breakRow('Закупка и расходы на товар',stats.contribution==null?'—':rub(perUnit(stats.pay-stats.contribution,stats.units)))+breakRow('Остальные расходы',stats.result==null?'—':rub(perUnit(stats.contribution-stats.result,stats.units)))+breakRow('Расчётный результат',rub(stats.unitProfit)));
- const config=section('Данные для расчёта','<p>Себестоимость заполнена для '+stats.filled+' из '+rows.length+' позиций.</p><div class="track"><div style="width:'+100*stats.filled/rows.length+'%"></div></div>'+chosen.map(s=>'<div class="compact"><b>'+e(s.label)+'</b><small>'+(!s.time?'Нет отчёта':!s.rows.length?'Нет операций':s.ready?'Общие расходы учтены':'Расходы за период не заполнены')+'</small><button class="link" data-plan="'+s.id+'">'+(s.id===unitData.active?'Расходы и цель':'Перейти в магазин')+'</button></div>').join('')+link('cost','Себестоимость текущего магазина'));
- const formulas='<details class="gap unitNotes"><summary>Как считать прибыль и допустимую цену закупки</summary><p>Единицы = продажи минус возвраты по датам операций. Возврат может относиться к более раннему заказу. Если единиц ноль или меньше, среднее не рассчитывается. Общая сумма делится на общее количество единиц.</p><p>Выплата ≈ сумма forPay с поправкой на возвраты. Разница между выручкой и выплатой не является точной комиссией. Повторно комиссию не вычитаем.</p><p>Вклад = выплата − себестоимость × оставшиеся единицы − прочие расходы на продажу × продажи. Предполагаем, что возвращённый товар можно снова продать.</p><p>Результат = вклад − доставка − обратная логистика − налог по введённой ставке − реклама − прочие расходы. Маржа = результат / выручка после возвратов. Налог оценивается от положительной выручки магазина, рекламу, налог и общие расходы распределяем по долям положительной выручки артикулов. Если её нет, используем доли операций.</p><p>Предел закупки = (выплата − известные расходы без закупки − целевая маржа × выручка) / единицы. Отрицательный предел означает, что цель недостижима даже при нулевой цене закупки. Оценка не заменяет финансовый отчёт WB.</p></details>';
+ const detailBox=section('На одну единицу',breakRow('Выручка после возвратов',rub(stats.price))+breakRow('Разница с выплатой WB',rub(perUnit(stats.diff,stats.units)))+breakRow('Остаётся до расходов',rub(stats.before))+breakRow('Закупка и расходы на товар',stats.contribution==null?'—':rub(perUnit(stats.pay-stats.contribution,stats.units)))+breakRow('Логистика',rub(perUnit(stats.logistics,stats.units)))+breakRow('Хранение',rub(perUnit(stats.storage,stats.units)))+breakRow('Остальные расходы',stats.result==null?'—':rub(perUnit(stats.contribution-stats.result,stats.units)))+breakRow('Расчётный результат',rub(stats.unitProfit)));
+ const config=section('Данные для расчёта','<p>Себестоимость заполнена для '+stats.filled+' из '+rows.length+' позиций.</p><div class="track"><div style="width:'+100*stats.filled/rows.length+'%"></div></div>'+chosen.map(s=>'<div class="compact"><b>'+e(s.label)+'</b><small>'+(!s.time?'Нет отчёта':!s.rows.length?'Нет операций':s.auto?'Логистика и хранение из отчёта WB':s.ready?'Расходы введены вручную':'Проверьте финансовый отчёт и расходы')+'</small><button class="link" data-plan="'+s.id+'">'+(s.id===unitData.active?'Расходы и цель':'Перейти в магазин')+'</button></div>').join('')+link('cost','Себестоимость текущего магазина'));
+ const formulas='<details class="gap unitNotes"><summary>Как считать прибыль и допустимую цену закупки</summary><p>Единицы = продажи минус возвраты по датам операций. Возврат может относиться к более раннему заказу. Если единиц ноль или меньше, среднее не рассчитывается. Общая сумма делится на общее количество единиц.</p><p>Выплата ≈ сумма forPay с поправкой на возвраты. Разница между выручкой и выплатой не является точной комиссией. Повторно комиссию не вычитаем.</p><p>Вклад = выплата − себестоимость × оставшиеся единицы − прочие расходы на продажу × продажи. Предполагаем, что возвращённый товар можно снова продать.</p><p>Результат = вклад − логистика (включая возвраты) − хранение − налог по введённой ставке − реклама − прочие расходы. Маржа = результат / выручка после возвратов. Логистику и хранение берём из детализации WB по дате операции. Суммы без артикула распределяем по долям положительной выручки. Налог оценивается от положительной выручки магазина, рекламу, налог и общие расходы распределяем по долям положительной выручки артикулов. Если её нет, используем доли операций.</p><p>Предел закупки = (выплата − известные расходы без закупки − целевая маржа × выручка) / единицы. Отрицательный предел означает, что цель недостижима даже при нулевой цене закупки. Оценка не заменяет финансовый отчёт WB.</p></details>';
  const filtered=rows.filter(t=>search(t)&&(!filter||filter==='missing'&&t.cost==null||filter==='loss'&&t.result!=null&&t.result<0||filter==='returns'&&t.returns>0));
  filtered.sort((a,b)=>sort==='lowpay'?(a.before??Infinity)-(b.before??Infinity):sort==='returns'?b.returns-a.returns:b.rev-a.rev);
- headers=['Товар','Магазин','Продано','Возвраты','Итого','Цена / шт.','WB / шт. ≈','Себест. / шт.','Вклад','Результат / шт.','Маржа','Предел закупки'];
- exportRows=filtered.map(t=>[t.article,t.id,t.shop,t.count,t.returns,t.units,t.price,t.before,t.cost,t.contribution,t.unitProfit,pct(t.result,t.rev),t.limit]);
+ headers=['Товар','Магазин','Продано','Возвраты','Итого','Цена / шт.','WB / шт. ≈','Себест. / шт.','Вклад','Логистика','Хранение','Результат / шт.','Маржа','Предел закупки'];
+ exportRows=filtered.map(t=>[t.article,t.id,t.shop,t.count,t.returns,t.units,t.price,t.before,t.cost,t.contribution,t.logistics,t.storage,t.unitProfit,pct(t.result,t.rev),t.limit]);
  const controls=options('filter',[['','Все позиции'],['missing','Без себестоимости'],['loss','Убыточные'],['returns','С возвратами']],filter)+options('sort',[['','По выручке'],['lowpay','По выплате ↑'],['returns','По возвратам']],sort);
- return choose+warnings+kpis+grid+'<div class="split gap unitBoxes">'+detailBox+config+'</div>'+formulas+'<div class="gap">'+list('По артикулам',controls,filtered,t=>tr([t.shopId===unitData.active?product(items[t.id]||t):'<b>'+e(t.article)+'</b><small>WB '+t.id+'</small>',e(t.shop),t.count,t.returns,t.units,rub(t.price),rub(t.before),rub(t.cost),rub(t.contribution),rub(t.unitProfit),pct(t.result,t.rev),rub(t.limit)],t.shopId===unitData.active?t.id:''))+'</div>'
+ return choose+warnings+kpis+grid+'<div class="split gap unitBoxes">'+detailBox+config+'</div>'+formulas+'<div class="gap">'+list('По артикулам',controls,filtered,t=>tr([t.shopId===unitData.active?product(items[t.id]||t):'<b>'+e(t.article)+'</b><small>WB '+t.id+'</small>',e(t.shop),t.count,t.returns,t.units,rub(t.price),rub(t.before),rub(t.cost),rub(t.contribution),rub(t.logistics),rub(t.storage),rub(t.unitProfit),pct(t.result,t.rev),rub(t.limit)],t.shopId===unitData.active?t.id:''))+'</div>'
 }
 async function planShop(id){
  const shop=unitData.shops.find(s=>s.id===id);
  if(id!==unitData.active){try{await api('select',{id});location.reload()}catch{toast('Повторите вход в кабинет')}return}
  const a=unitModel(shop,start,end).inputs;
- dialog('Расходы · '+e(shop.label),'<p>'+date(start)+' — '+date(end)+' · только для этого периода</p><form id="plan"><div class="forms">'+['Доставка за продажу, ₽','Обратно за возврат, ₽','Налог от выручки, %','Прочие за период, ₽','Реклама за период, ₽','Целевая маржа, %'].map((l,i)=>field('n'+i,l,a[i]).replace('max="1000000000000"',i===2||i===5?'max="100"':'max="1000000000000"')).join('')+'</div><small>Укажите 0, если расходов нет. Пустое поле означает, что сумма пока неизвестна. Не дублируйте расходы из себестоимости. Поле рекламы берётся из раздела «Реклама», пока вы не укажете сумму здесь. Для предела закупки заполните цель.</small><button class="primary gap">Сохранить расчёт</button></form>');
+ dialog('Расходы · '+e(shop.label),'<p>'+date(start)+' — '+date(end)+' · только для этого периода</p><form id="plan"><div class="forms">'+['Доставка за продажу, ₽','Обратно за возврат, ₽','Налог от выручки, %','Прочие за период, ₽','Реклама за период, ₽','Целевая маржа, %','Хранение за период, ₽'].map((l,i)=>field('n'+i,l,a[i]).replace('max="1000000000000"',i===2||i===5?'max="100"':'max="1000000000000"')).join('')+'</div><small>При наличии финансового отчёта WB логистика и хранение берутся автоматически. Ручные значения используются при его отсутствии. Укажите 0, если расходов нет. Пустое поле означает, что сумма пока неизвестна. Не дублируйте расходы из себестоимости. Поле рекламы берётся из раздела «Реклама», пока вы не укажете сумму здесь. Для предела закупки заполните цель.</small><button class="primary gap">Сохранить расчёт</button></form>');
  $('plan').onsubmit=async ev=>{ev.preventDefault();const a=[...new FormData(ev.target).values()].map(v=>v===''?null:+v);await save('unit',start+'_'+end,a)}
 }
 
 
 function settings(){
  const times={...data.times,ship:data.sync};
- return section('Источники данных',table(['Источник','Последнее обновление','Состояние'],[['ship','Поставки FBS'],['sales','Продажи и возвраты'],['prices','Цены и скидки'],['funnel','Воронка и остатки'],['media','Фотографии']].map(([k,l])=>tr([l,date(times[k],true),pill(data.errors[k]||((k==='ship'?data.busy:data.pending.includes(k))?'Обновление':times[k]?'Данные получены':'Ожидание'),data.errors[k]?'bad':'')]))))+section('Как читать показатели',[
+ return section('Источники данных',table(['Источник','Последнее обновление','Состояние'],[['ship','Поставки FBS'],['sales','Продажи и возвраты'],['finance','Финансовый отчёт WB'],['prices','Цены и скидки'],['funnel','Воронка и остатки'],['media','Фотографии']].map(([k,l])=>tr([l,date(times[k],true),pill(data.errors[k]||((k==='ship'?data.busy:data.pending.includes(k))?'Обновление':times[k]?'Данные получены':'Ожидание'),data.errors[k]?'bad':'')]))))+section('Как читать показатели',[
  ['Продажи','Используется дата операции WB. Выручка после возвратов равна сумме продаж со скидкой за вычетом возвратов периода. Возврат может относиться к более ранней продаже.'],
  ['Выплата WB','Предварительное значение forPay за вычетом возвратов. WB может уточнять суммы. Для окончательной сверки нужен финансовый отчёт.'],
  ['Себестоимость','Расход в рублях + расход в сомах × рублей за 1 сом. Вклад = выплата WB − себестоимость проданных за вычетом возвращённых единиц − допрасходы на каждую продажу. Возврат предполагает восстановление товара на складе. Маржа вклада = вклад / продажи за вычетом возвратов. Это оценка до налогов и рекламы.'],

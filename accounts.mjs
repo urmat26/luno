@@ -1,3 +1,4 @@
+import {cloud,seal,unseal} from './cloud.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,createHash,scrypt,timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
@@ -9,6 +10,7 @@ const random=()=>randomBytes(32).toString('hex');
 const derive=(password,salt)=>promisify(scrypt)(password,salt,64,{N:65536,r:8,p:2,maxmem:96*1024*1024});
 export function fail(status,message){throw Object.assign(new Error(message),{status})}
 function protect(value,encode){
+ if(cloud)return encode?seal(value):unseal(value);
  const cmd="Add-Type -AssemblyName System.Security; $ErrorActionPreference='Stop'; $v=[Convert]::FromBase64String([Console]::ReadLine()); [Console]::Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::"+(encode?'Protect':'Unprotect')+"($v,$null,'CurrentUser')))";
  const result=spawnSync(path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',cmd],{input:Buffer.from(value).toString('base64')+'\n',windowsHide:true,encoding:'utf8',timeout:15000});
  if(result.status!==0||!result.stdout)fail(500,'Windows не удалось защитить или прочитать токен. Войдите под прежним пользователем Windows.');
@@ -53,7 +55,7 @@ export function accounts(dir,verify=identify){
  const sid=random(),shop=list(user.id)[0]?.id??null;
  run('DELETE FROM sessions WHERE id=? OR expires<=?',cookie(req),now);
  run('INSERT INTO sessions VALUES(?,?,?,?,?)',hash(sid),user.id,now+12*3600000,shop,random());
- res.setHeader('Set-Cookie','lumo_sid='+sid+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=43200');
+ res.setHeader('Set-Cookie','lumo_sid='+sid+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=43200'+(cloud?'; Secure':''));
  return {shop}
  }
  function select(s,id){
@@ -74,7 +76,7 @@ export function accounts(dir,verify=identify){
  const encrypted=protect(token,true);
  if(old)run('UPDATE shops SET label=?,secret=? WHERE id=?',label,encrypted,old.id);
  else{
- const migrate=previous===seller&&!one("SELECT id FROM shops WHERE filename='orders.sqlite'");
+ const migrate=!cloud&&previous===seller&&!one("SELECT id FROM shops WHERE filename='orders.sqlite'");
  const file=migrate?'orders.sqlite':'shop-'+random()+'.sqlite';
  run('INSERT INTO shops(owner,seller,label,secret,filename) VALUES(?,?,?,?,?)',s.user,seller,label,encrypted,file);
  old=one('SELECT id FROM shops WHERE owner=? AND seller=?',s.user,seller)
@@ -88,5 +90,6 @@ export function accounts(dir,verify=identify){
  return {shop:null}
  }
  function logout(req,res){run('DELETE FROM sessions WHERE id=?',cookie(req));res.setHeader('Set-Cookie','lumo_sid=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0')}
- return {auth,session,list,select,attach,remove,logout,get,open:shop=>protect(shop.secret,false).toString('utf8')}
+ return {auth,session,list,select,attach,remove,logout,get,open:shop=>(cloud?unseal(shop.secret):protect(shop.secret,false).toString('utf8'))}
 }
+

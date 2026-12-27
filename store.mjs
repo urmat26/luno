@@ -70,7 +70,8 @@ async function getWB(host,path,body){
  return r.json()
 }
 async function collect(k,minutes,fn){
- if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||Date.now()-(value(k)?.time||0)<minutes*60000)return;
+ const cached=value(k);
+ if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||(!(k==='finance'&&cached?.version!==2)&&Date.now()-(cached?.time||0)<minutes*60000))return;
  pending.add(k);
  try{const data=await fn();meta.run(k,JSON.stringify({...data,time:Date.now()}));delete errors[k]}
  catch(e){errors[k]=/^WB \d+$/.test(e.message)?e.message:'Проверьте связь с WB';if(k==='finance'&&['WB 429','WB 403'].includes(e.message))retryAfter[k]=Date.now()+12*3600000}
@@ -118,14 +119,17 @@ function refreshData(){
  const logistics=Number(r.deliveryService||0),storage=Number(r.paidStorage||0);
  if(!/^\d{4}-\d\d-\d\d$/.test(date)||!Number.isFinite(logistics)||!Number.isFinite(storage))throw Error();
  dates.add(date);
- if(logistics||storage)rows.push({date,id:Number(r.nmId)||0,logistics,storage,currency:r.currency||'RUB'})
+ const commission=r.vw==null||r.vwNds==null?null:Number(r.vw)+Number(r.vwNds);
+ const sign=r.docTypeName==='Продажа'?1:r.docTypeName==='Возврат'?-1:0;
+ if(commission!=null&&!Number.isFinite(commission))throw Error();
+ if(logistics||storage||sign&&commission!=null)rows.push({date,id:Number(r.nmId)||0,logistics,storage,commission:sign&&commission!=null?sign*Math.abs(commission):null,sign,currency:r.currency||'RUB'})
  }
  if(!page.length)break;
  const next=String(page.at(-1).rrdId);
  if(!/^\d+$/.test(next)||BigInt(next)<=BigInt(cursor))throw Error();
  cursor=next;await wait(61000)
  }
- return {rows,start,end,count,dates:[...dates]}
+ return {rows,start,end,count,dates:[...dates],version:2}
  }),
  collect('media',360,async()=>({list:(await (await fetch('https://cdn.wbbasket.ru/api/v3/upstreams',{signal:timeout(9000)})).json()).recommend.mediabasket_route_map[0].hosts.filter(h=>/^basket-\d+\.(wbcontent\.net|wbbasket\.ru)$/.test(h.host))}))
  ])

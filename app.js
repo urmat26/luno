@@ -92,7 +92,7 @@ function catalog(){
  cols=[['Открытия',p=>p.views],['Корзины',p=>p.carts],['В корзину, %',p=>pct(p.carts,p.views)],['Заказы',p=>p.orders],['Прошлые 30 дн.',p=>p.prev],['В заказ, %',p=>pct(p.orders,p.carts)],['Выкупы',p=>p.bought],['Отмены',p=>p.canceled],['В избранное',p=>p.wish]]
  }else if(cost){
  const profit=sum(known,'margin'),gross=sum(known,'net');
- head=cards(tile('Вклад до рекламы',known.length?rub(profit):'—','По заполненным товарам','money',true),tile('Маржа вклада',known.length?pct(profit,gross):'—','От продаж после возвратов','sales'),tile('Заполнено',known.length+' / '+sold.length,'Артикулов с операциями'),tile('Без расчёта',sold.length-known.length,'Нужна себестоимость','cost'))+notice('Выберите товар и внесите себестоимость единицы. Расчёт предварительный. Из выплаты WB вычитаются себестоимость и дополнительные расходы. Реклама и налоги отдельно. Один норматив применяется ко всему выбранному периоду.');
+ head=cards(tile('Вклад до расходов WB',known.length?rub(profit):'—','До логистики, хранения и фулфилмента','money',true),tile('Маржа вклада',known.length?pct(profit,gross):'—','От продаж после возвратов','sales'),tile('Заполнено',known.length+' / '+sold.length,'Артикулов с операциями'),tile('Без расчёта',sold.length-known.length,'Нужна себестоимость','cost'))+notice('Выберите товар и внесите себестоимость единицы. Расчёт предварительный. Вклад здесь равен выплате WB за вычетом закупки и прочих расходов на продажу. Логистика, хранение, фулфилмент, реклама и налоги учитываются отдельно. Откройте товар для расчёта на единицу. Один норматив применяется ко всему выбранному периоду.');
  choices=[['missing','Не заполнено'],['filled','Заполнено'],['negative','Отрицательный вклад'],['any','Весь каталог']];
  cols=[['Продано',p=>p.count],['Возвраты',p=>p.returned],['Выплата ≈, ₽',p=>p.pay],['Себест., ₽/шт.',p=>p.cost],['Вклад ≈, ₽',p=>p.margin],['Маржа',p=>p.margin==null?'—':pct(p.margin,p.net)]];
  }else{
@@ -270,9 +270,60 @@ function detail(id){
  (p.sizes?table(['Размер','Цена','Со скидкой','WB Клуб'],p.sizes.map(v=>tr([e(v[0]),...v.slice(1).map(rub)]))):'')+
  '<div class="gap"><small>Остаток · '+num(p.stock)+' шт. &nbsp; Продано · '+p.count+' шт. за '+date(start)+' — '+date(end)+'</small></div>'+
  (a.length?'<details class="gap"><summary>Задания FBS · '+a.length+'</summary>'+a.map(o=>'<small>№ '+o.id+' · '+e(status(o))+' · '+date(o.departed,true)+'</small>').join('')+'</details>':'')+
- '<form id="costForm"><h3 class="gap">Себестоимость единицы</h3><small>Расходы в двух валютах складываются. Если это одна закупка, заполните только одну валюту.</small><div class="forms">'+['Стоимость, ₽','Стоимость, сом','Курс · ₽ за 1 сом','Прочие расходы на продажу, ₽'].map((t,i)=>field('c'+i,t,c[i])).join('')+'</div><div class="notice info" id="calc"></div><div class="row"><button class="primary">Сохранить</button>'+(c.length?'<button type="button" id="remove">Убрать норматив</button>':'')+'</div></form>');
+ '<div id="cardEconomics" class="gap"><p>Загружаем расходы WB…</p></div><form id="costForm"><h3 class="gap">Себестоимость единицы</h3><small>Расходы в двух валютах складываются. Если это одна закупка, заполните только одну валюту.</small><div class="forms">'+['Стоимость, ₽','Стоимость, сом','Курс · ₽ за 1 сом','Прочие расходы на продажу, ₽'].map((t,i)=>field('c'+i,t,c[i])).join('')+'</div><div class="notice info" id="calc"></div><div class="row"><button class="primary">Сохранить</button>'+(c.length?'<button type="button" id="remove">Убрать норматив</button>':'')+'</div></form>');
  const form=$('costForm'),vals=()=>[...new FormData(form).values()].map(Number);
- form.oninput=()=>{if(!form.c0.value&&!form.c1.value){$('calc').textContent='Себестоимость не заполнена. Вклад пока не рассчитан.';return}let [r,k,fx,x]=vals(),cost=r+k*fx;$('calc').textContent=k&&!fx?'Введите курс покупки сома.':'Себестоимость · '+rub(cost)+' / шт. Вклад за период ≈ '+rub(p.pay-p.units*cost-p.count*x)};
+ form.insertAdjacentHTML('afterend','<div id="estimate" class="gap">'+section('Проверить одну единицу по текущей цене','<small>Оценка по выбранному размеру. Ставку комиссии и расходы можно поправить вручную.</small><div class="forms"><label>Размер<select name="size">'+(p.sizes||[]).map((v,i)=>'<option value="'+i+'">'+e(v[0])+'</option>').join('')+'</select></label>'+['Цена со скидкой, ₽','Комиссия WB, %','Логистика, ₽','Хранение, ₽','Фулфилмент, ₽'].map((l,i)=>field('est'+i,l,[p.price??'', '', '', '',80][i])).join('')+'</div><div id="estimateResult" class="notice info"></div><small>До налогов, рекламы и общих расходов. Цена WB Клуб может отличаться от суммы продавца.</small>')+'</div>');
+ const estimate=$('estimate'),input=n=>estimate.querySelector('[name="est'+n+'"]');
+ const drawEstimate=()=>{
+ const [price,rate,log,storage,ful]=Array.from({length:5},(_,i)=>input(i).value===''?null:Number(input(i).value));
+ const [r,k,fx,extra]=vals(),hasCost=!!(form.c0.value||form.c1.value)&&(!k||!!fx);
+ const valid=[price,rate,log,storage,ful].every(x=>x!=null&&Number.isFinite(x)&&x>=0)&&rate<=100&&hasCost;
+ const fee=price!=null&&rate!=null?price*rate/100:null;
+ const profit=valid?price-fee-log-storage-ful-r-k*fx-extra:null;
+ $('estimateResult').innerHTML=profit==null?'Укажите себестоимость и все расходы для оценки.':'<b>'+(profit<0?'Убыток':'Остаток')+' на единицу · '+rub(Math.abs(profit))+'</b><small>Комиссия по введённой ставке · '+rub(fee)+'</small>';
+ };
+ estimate.oninput=drawEstimate;
+ estimate.querySelector('[name="size"]').onchange=ev=>{input(0).value=p.sizes?.[+ev.target.value]?.[2]??'';drawEstimate()};
+ drawEstimate();
+ let econ=null;
+ const drawEconomics=()=>{
+ if(!econ||!$('cardEconomics'))return;
+ const {row,commission,fulfillment,ready,full}=econ;
+ if(!row||row.units<=0){$('cardEconomics').innerHTML=notice('За выбранный период нет положительного числа продаж за вычетом возвратов. Расчёт на единицу недоступен.');return}
+ const [r,k,fx,extra]=vals(),hasCost=!!(form.c0.value||form.c1.value)&&(!k||!!fx);
+ const pay=row.pay/row.units,log=row.logistics==null?null:row.logistics/row.units,storage=row.storage==null?null:row.storage/row.units;
+ const result=hasCost&&ready&&log!=null&&storage!=null?pay-r-k*fx-extra*row.count/row.units-log-storage-fulfillment-(full?econ.adjustment:0):null;
+ const line=(name,v)=>'<div class="row compact"><span>'+name+'</span><b>'+v+'</b></div>';
+ $('cardEconomics').innerHTML=section('Экономика одной единицы', '<small>Среднее по артикулу за '+date(start)+' — '+date(end)+' с учётом возвратов. Суммы в ₽.</small>'+
+ line('Цена продажи в среднем',rub(row.rev/row.units))+line('Вознаграждение WB с НДС',rub(commission))+line('Выплата WB после комиссии',rub(pay))+
+ line('Логистика на единицу',rub(log))+line('Хранение на единицу',rub(storage))+line('Фулфилмент на единицу',rub(fulfillment))+
+ line('Закупка на единицу',hasCost?rub(r+k*fx):'—')+line('Прочие на продажу',rub(extra))+
+ line('Вклад за период до логистики и хранения',hasCost?rub(row.pay-(r+k*fx)*row.units-extra*row.count):'—')+
+ '<small>Вклад за период — выплата WB за продажи с учётом возвратов минус закупка и прочие расходы на продажи. Из него ещё вычитаются логистика, хранение и фулфилмент.</small>'+
+ '<div class="notice '+(result!=null&&result<0?'':'info')+'"><b>'+(result==null?'Прибыль пока не рассчитана':result<0?'Убыток на единицу · '+rub(-result):'Остаток на единицу · '+rub(result))+'</b><small>'+(result==null?'Заполните себестоимость и проверьте доступ к финансовому отчёту WB.':full?'После всех введённых расходов периода.':'После известных расходов, до налогов, рекламы и общих расходов периода.')+'</small></div>'+
+ '<small>Комиссия уже учтена в выплате WB и повторно не вычитается. Данные комиссии берутся из финансового отчёта WB. Хранение без артикула распределяется по доле выручки. Фулфилмент считается на каждую продажу.</small>');
+ };
+ const loadEconomics=async()=>{
+ try{
+ const response=await api('economics'),shop=response.shops.find(x=>x.id===response.active);
+ if(!$('cardEconomics')||!form.isConnected)return;
+ const model=unitModel(shop,start,end),row=model.rows.find(x=>x.id===+id);
+ const fin=shop.finance,rr=(fin?.rows||[]).filter(x=>x.date>=start&&x.date<=end&&x.id===+id&&x.sign);
+ const commission=model.auto&&row?.units>0&&rr.length&&rr.every(x=>x.commission!=null)?sum(rr,'commission')/row.units:null;
+ const fulfillment=row&&row.units>0?row.fulfillment/row.units:0;
+ const a=model.inputs,full=[a[2],a[3],a[4]].every(x=>x!=null)&&!!row&&model.ready;
+ let adjustment=0;
+ if(full){const known=(row.cost||0)*row.units+(data.settings.costs[id]?.[3]||0)*row.count;adjustment=(row.overhead-row.logistics-row.storage-row.fulfillment)/row.units}
+ econ={row,commission,fulfillment,ready:model.auto||model.ready,full,adjustment};drawEconomics();
+ if(row?.units>0){
+ const defaults=[null,commission!=null&&row.rev>0?100*commission*row.units/row.rev:null,row.logistics==null?null:row.logistics/row.units,row.storage==null?null:row.storage/row.units,model.inputs[7]];
+ for(let i=1;i<5;i++)if(defaults[i]!=null&&(!input(i).value||i===4&&input(i).value==='80'))input(i).value=Math.max(0,Math.round(defaults[i]*100)/100);
+ drawEstimate()
+ }
+ }catch{if($('cardEconomics'))$('cardEconomics').innerHTML=notice('Не удалось загрузить финансовый отчёт WB.')}
+ };
+ loadEconomics();
+ form.oninput=()=>{drawEconomics();drawEstimate();if(!form.c0.value&&!form.c1.value){$('calc').textContent='Себестоимость не заполнена. Вклад пока не рассчитан.';return}let [r,k,fx,x]=vals(),cost=r+k*fx;$('calc').textContent=k&&!fx?'Введите курс покупки сома.':'Себестоимость · '+rub(cost)+' / шт. Закупка и прочие на продажи за период · '+rub(p.units*cost+p.count*x)};
  form.oninput();
  form.onsubmit=async ev=>{ev.preventDefault();let v=vals();if((v[1]&&!v[2])||(!form.c0.value&&!form.c1.value)){ $('calc').textContent='Укажите стоимость и курс для расходов в сомах.';return}await save('costs',id,v)};
  if($('remove'))$('remove').onclick=()=>{if(confirm('Убрать себестоимость этого артикула?'))save('costs',id,null)}

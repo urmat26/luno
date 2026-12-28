@@ -339,7 +339,7 @@ function dates(){
  $('range').onsubmit=ev=>{ev.preventDefault();let f=ev.target;if(f.from.value>f.until.value)return alert('Проверьте порядок дат');start=f.from.value;end=f.until.value;period=0;$('modal').close();pg=0;build();render()}
 }
 let profitData=null,profitKey='',profitLoading=false,profitAt=0,profitError='',selectedProfitId=null;
-const currentProfitKey=()=>start+'_'+end+'_'+(data.times?.finance||'')+'_'+JSON.stringify(data.settings?.costs||{});
+const currentProfitKey=()=>(data.times?.promotion||'')+'_'+start+'_'+end+'_'+(data.times?.finance||'')+'_'+JSON.stringify(data.settings?.costs||{});
 async function readProfit(){
  if(profitLoading||!start||!end)return;
  const key=currentProfitKey();profitLoading=true;profitError='';
@@ -368,7 +368,7 @@ const bankEntries=new Map();
 let reportLink;
 function financeSummary(d,fmt){
  const t=d.totals,key=[start,end,d.currency].join('/');
- const payout=Math.round((t.pay-t.logistics-t.storage-t.other)*100)/100;
+ const payout=Math.round((t.pay-t.logistics-t.storage-t.other-t.adBill)*100)/100;
  if(reportLink?.date===start&&end===shift(start,6)&&d.currency==='KGS'&&reportLink.total===payout){
   bankEntries.set(key,reportLink.received);reportLink=null;
  }
@@ -381,11 +381,11 @@ function financeSummary(d,fmt){
  if(adj)steps.push(['Разница до выплаты за товар',adj]);
  steps.push(['К перечислению за товар',t.pay],['Логистика и перевозка',-t.logistics],['Хранение',-t.storage]);
  if(d.complete){
-  steps.push(['Удержания и выплаты',-t.deductions],['Штрафы',-t.penalties]);
-  const rest=Math.round((t.other-t.deductions-t.penalties)*100)/100;
+  steps.push(['Реклама · списано WB',-t.adBill],['Остальные удержания',t.adBill-t.deductions],['Штрафы',-t.penalties]);
+  const rest=Math.round((t.other+t.adBill-t.deductions-t.penalties)*100)/100;
   if(rest)steps.push(['Другие операции WB',-rest]);
  }
- steps.push(['К оплате по детализации WB',payout],['Фулфилмент · 80 ₽ × '+num(t.sales),t.fulfillment==null?null:-t.fulfillment],['Закупка',t.purchase==null?null:-t.purchase],['Прибыль до налогов и внешней рекламы',t.profit]);
+ steps.push(['К оплате по детализации WB',payout],['Возвращаем списание для расчёта прибыли',t.adBill],['Реклама по артикулам',d.adReady?-t.adSpend:null],['Фулфилмент · 80 ₽ × '+num(t.sales),t.fulfillment==null?null:-t.fulfillment],['Закупка',t.purchase==null?null:-t.purchase],['Прибыль до налогов и внешней рекламы',t.profit]);
  return '<div class="finWeek"><button data-week="-7">← Неделя</button><b>'+date(start)+' — '+date(end)+'</b><button data-week="7" '+(shift(start,7)>data.today?'disabled':'')+'>Неделя →</button></div>'+
  (!d.complete?notice('Предварительный расчёт. Детализация удержаний ещё загружается.'):'')+
  cards(tile('Выручка',fmt(t.revenue),num(t.net)+' шт. после возвратов','sales'),tile('К оплате WB',fmt(payout),'Расчёт по операциям','money',true),tile('На счёт',fmt(received),'По введённой сумме','money'),tile('Разница',fmt(diff),'К оплате минус поступление','back'))+
@@ -399,13 +399,13 @@ function profitView(){
  const d=profitData;if(!d?.ready)return notice(e(d?.reason||'Финансовая детализация ещё не загружена.')+(d?.error?' · '+e(d.error):''));
  const fmt=n=>n==null?'—':num(n,2)+' '+(d.currency==='KGS'?'сом':d.currency==='RUB'?'₽':e(d.currency));
  const t=d.totals;
- const parts=[['Закупка',t.purchase,'#6782e9'],['Логистика',t.logistics,'#ef9853'],['WB и эквайринг',t.commission+t.acquiring,'#9877dd'],['Хранение',t.storage,'#d3a735'],['Фулфилмент',t.fulfillment,'#54a99a'],['Другие удержания',t.other,'#c7748f'],['Разница выплат',t.revenue-t.pay-t.commission-t.acquiring,'#a3aabd'],['Прибыль',t.profit,'#20996c']];
+ const parts=[['Закупка',t.purchase,'#6782e9'],['Логистика',t.logistics,'#ef9853'],['WB и эквайринг',t.commission+t.acquiring,'#9877dd'],['Хранение',t.storage,'#d3a735'],['Фулфилмент',t.fulfillment,'#54a99a'],['Реклама WB',t.adSpend,'#dc6780'],['Другие удержания',t.other,'#c7748f'],['Разница выплат',t.revenue-t.pay-t.commission-t.acquiring,'#a3aabd'],['Прибыль',t.profit,'#20996c']];
  const positive=parts.reduce((s,p)=>s+Math.max(0,p[1]||0),0);
  const bar=t.profit==null||parts.some(p=>p[1]<0)?'':'<div class="profitBar">'+parts.filter(p=>p[1]>0).map(p=>'<i style="width:'+100*p[1]/positive+'%;background:'+p[2]+'"></i>').join('')+'</div>';
  const hero='<div class="profitHero"><div class="profitHeroMain"><small>'+(d.complete?'Расчётная прибыль':'До прочих удержаний')+'</small><strong>'+fmt(t.profit)+'</strong><div class="profitLegend"><span>● Прибыль</span><span>● Выручка</span></div>'+profitChart(d.series,fmt)+'<small>Выручка</small><b>'+fmt(t.revenue)+'</b></div>'+
  '<div class="profitBreak"><h2>Куда ушла выручка</h2>'+bar+'<div class="profitParts">'+parts.map(([l,v,c])=>'<div><i style="background:'+c+'"></i><span>'+l+'</span><b>'+fmt(v)+'</b></div>').join('')+'</div></div></div>';
  const metrics=cards(tile('К перечислению за товар',fmt(t.pay),'До логистики и удержаний','money'),tile('Маржа',pct(t.profit,t.revenue),'Прибыль / выручка','sales'),tile('Продано',num(t.sales)+' шт.','По финансовому отчёту','goods'),tile('Возвраты',num(t.returns)+' шт.','За выбранный период','back'));
- const warnings=(!d.complete?notice('Детализация прочих удержаний ещё обновляется. Прибыль пока предварительная.'):'')+
+ const warnings=(d.adReady&&d.adError?notice('Реклама WB · '+e(d.adError)+'. Показана последняя загруженная статистика.'):'')+(!d.complete?notice('Детализация прочих удержаний ещё обновляется. Прибыль пока предварительная.'):'')+
  (d.config?.rubPerKgs==null&&d.currency==='KGS'?notice('Для фулфилмента 80 ₽ нужен курс рубля к сому. <button data-profit-rate class="link">Указать курс</button>'):'')+
  (d.config?.source==='НБКР'?notice('Курс НБКР на '+e(d.config.date)+' · '+num(d.config.rubPerKgs,5)+' ₽ за 1 сом. Пересчёт ориентировочный. <button data-profit-rate class="link">Изменить</button>'):'')+
  (t.purchase==null?notice('Заполните себестоимость товаров в таблице. Итоговая прибыль появится после заполнения.'):'')+
@@ -415,26 +415,27 @@ function profitView(){
  const selected=allRows.find(r=>r.id===selectedProfitId)||allRows[0];
  if(selected)selectedProfitId=selected.id;
  const rows=allRows.filter(search);
- const payable=r=>Math.round((r.pay-r.logistics-r.storage-r.other)*100)/100;
- headers=['Товар','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','К оплате WB','Прибыль','На единицу'];
- exportRows=rows.map(r=>[r.article,r.id,r.title,r.sales,r.returns,r.revenue,r.commission,r.acquiring,r.logistics,r.storage,r.fulfillment,r.purchase,r.other,payable(r),r.profit,r.perUnit,d.currency]);
+ const payable=r=>!d.adReady?null:Math.round((r.pay-r.logistics-r.storage-r.other-r.adSpend)*100)/100;
+ headers=['Товар','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','Реклама WB','После рекламы WB','Прибыль','На единицу'];
+ exportRows=rows.map(r=>[r.article,r.id,r.title,r.sales,r.returns,r.revenue,r.commission,r.acquiring,r.logistics,r.storage,r.fulfillment,r.purchase,r.other,r.adSpend,payable(r),r.profit,r.perUnit,d.currency]);
  const tableView=list('Прибыль по артикулам', '<button data-profit-rate class="link">Курс валют</button>',rows,r=>tr([
-  product(items[r.id]||r)+(r.allocated?'<small>Часть расходов распределена</small>':''),
+  product(items[r.id]||r)+(r.allocated?'<small>Часть расходов, кроме рекламы, распределена</small>':''),
   num(r.sales),num(r.returns),fmt(r.revenue),fmt(r.commission),fmt(r.acquiring),fmt(r.logistics),fmt(r.storage),fmt(r.fulfillment),
-  '<button class="link" data-profitcost="'+r.id+'">'+(r.purchase==null?'Указать':fmt(r.purchase))+'</button>',fmt(r.other),fmt(payable(r)),
+  '<button class="link" data-profitcost="'+r.id+'">'+(r.purchase==null?'Указать':fmt(r.purchase))+'</button>',fmt(r.other),fmt(r.adSpend),fmt(payable(r)),
    '<b>'+fmt(r.profit)+'</b>','<button class="link" data-profitselect="'+r.id+'">'+fmt(r.perUnit)+' · Карточка</button>'
  ]));
- return (page==='finance'?financeSummary(d,fmt):'')+(selected?profitPanel(selected,d,fmt):'')+hero+metrics+warnings+'<details class="gap unitNotes"><summary>Как считается прибыль</summary><p>К перечислению за товар уже учитывает комиссию и эквайринг. Из выплаты вычитаются логистика, хранение, прочие удержания WB, закупка и фулфилмент 80 ₽ за каждую продажу.</p><p>Закупка рассчитывается по введённой стоимости и количеству продаж за вычетом возвратов. Предполагается, что возврат можно продать снова. Расходы без артикула распределяются пропорционально положительной выручке.</p><p>Расчёт не включает налоги и внешнюю рекламу. Сверка с фактическим банковским выводом требует учёта всех корректировок WB.</p></details><div class="gap">'+tableView+'</div>';
+ const promo=d.adReady?'<div class="gap">'+section('Реклама WB по товарам',table(['Товар','Расход','Прибыль'],allRows.filter(r=>r.adSpend).sort((a,b)=>b.adSpend-a.adSpend).map(r=>tr([product({...items[r.id],...r}),fmt(r.adSpend),'<button class="link" data-profitselect="'+r.id+'">'+fmt(r.profit)+'</button>'])))+'<p>По статистике кампаний · '+fmt(t.adSpend)+' · Списано WB · '+fmt(t.adBill)+' · Разница · '+fmt(Math.round((t.adBill-t.adSpend)*100)/100)+'</p><small>В прибыли учтены расходы по артикулам в дни показов. Списание с баланса учитывается только при сверке выплаты. Данные на '+date(d.adTime,true)+' МСК.</small>')+'</div>':notice('Расходы по артикулам ещё не получены или не загружены все даты периода. Прибыль скрыта до получения данных.'+(d.adError?' '+e(d.adError):''));
+ return (page==='finance'?financeSummary(d,fmt)+promo:'')+(selected?profitPanel(selected,d,fmt):'')+(page==='profit'?promo:'')+hero+metrics+warnings+'<details class="gap unitNotes"><summary>Как считается прибыль</summary><p>К перечислению за товар уже учитывает комиссию и эквайринг. Из выплаты вычитаются логистика, хранение, прочие удержания WB, закупка и фулфилмент 80 ₽ за каждую продажу.</p><p>Закупка рассчитывается по введённой стоимости и количеству продаж за вычетом возвратов. Предполагается, что возврат можно продать снова. Реклама списывается по статистике каждого артикула. Остальные расходы без артикула распределяются пропорционально положительной выручке.</p><p>Расчёт не включает налоги и внешнюю рекламу. Сверка с фактическим банковским выводом требует учёта всех корректировок WB.</p></details><div class="gap">'+tableView+'</div>';
 }
 function profitPanel(r,d,fmt){
  const per=v=>r.net>0&&v!=null?v/r.net:null;
- const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика и перевозка',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['К оплате WB',r.pay-r.logistics-r.storage-r.other],['Прибыль',r.profit]];
+ const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика и перевозка',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['Реклама WB',r.adSpend],['После рекламы WB',r.adSpend==null?null:r.pay-r.logistics-r.storage-r.other-r.adSpend],['Прибыль',r.profit]];
  return '<section class="profitPanel" id="profitPanel"><div class="row"><h2>Карточка прибыли товара</h2><button class="link" data-profitcost="'+r.id+'">Изменить закупку</button></div>'+
   '<div class="profitPanelHead">'+product({...items[r.id],...r})+'<div class="profitHighlight"><small>Прибыль на единицу</small><strong>'+fmt(r.perUnit)+'</strong><small>За период · '+fmt(r.profit)+'</small></div></div>'+
   table(['Статья','За период','На единицу'],entries.map(([k,v])=>tr([k==='Прибыль'?'<b>Прибыль</b>':k,fmt(v),fmt(per(v))])))+
   '<small>Продано '+num(r.sales)+' шт. · Возвраты '+num(r.returns)+' шт. Комиссия и эквайринг уже учтены в выплате. Фулфилмент 80 ₽ за продажу.</small>'+
-  (r.allocated?notice('Часть расходов распределена по выручке.'): '')+
-  (r.profit==null?notice('Для расчёта прибыли укажите закупку и, при необходимости, курс валют.'): '')+'</section>';
+  (r.allocated?notice('Часть расходов, кроме рекламы, распределена по выручке.'): '')+
+  (d.adReady&&r.profit==null?notice('Для расчёта прибыли укажите закупку и, при необходимости, курс валют.'): '')+'</section>';
 }
 function profitRate(){
  dialog('Курс рубля к сому','<form id="rateForm"><p>Сколько рублей стоит 1 сом? Курс нужен для перевода фулфилмента 80 ₽ и рублёвой закупки в валюту отчёта.</p>'+field('rate','₽ за 1 сом',profitData?.config?.rubPerKgs)+'<button class="primary gap">Сохранить курс</button><p id="rateError"></p></form>');
@@ -445,10 +446,10 @@ function profitDetail(id){
  const r=profitData?.rows.find(x=>x.id===id);if(!r)return;
  const currency=profitData.currency,fmt=n=>n==null?'—':num(n,2)+' '+(currency==='KGS'?'сом':currency==='RUB'?'₽':e(currency));
  const per=n=>r.net>0&&n!=null?n/r.net:null;
- const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['К оплате WB',r.pay-r.logistics-r.storage-r.other],['Прибыль',r.profit]];
+ const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['Реклама WB',r.adSpend],['После рекламы WB',r.adSpend==null?null:r.pay-r.logistics-r.storage-r.other-r.adSpend],['Прибыль',r.profit]];
  dialog('На единицу · WB '+id,'<p>'+e(r.title||items[id]?.title||'')+'</p><small>Среднее за период по '+num(r.net)+' шт. после возвратов. Фулфилмент начисляется за каждую продажу.</small>'+
   table(['Статья','За период','На единицу'],entries.map(([k,v])=>tr([k,fmt(v),fmt(per(v))])))+
-  (r.allocated?notice('Часть расходов распределена между артикулами по выручке.'): '')+
+  (r.allocated?notice('Часть расходов, кроме рекламы, распределена между артикулами по выручке.'): '')+
   '<small>Комиссия и эквайринг уже учтены в выплате за товар. Налоги и внешняя реклама в расчёт не входят.</small>');
 }
 function profitCost(id){
@@ -506,7 +507,7 @@ function render(){
  $('nav').innerHTML=Object.entries(pages).map(([k,t],i)=>(i===0?'<label>МАГАЗИН</label>':k==='units'?'<label>ЭКОНОМИКА</label>':'')+'<a href="#'+k+'" class="'+(page===k?'active':'')+'">'+icon(k)+t+'</a>').join('');
  $('eyebrow').textContent=page==='ship'?'С 27 ДЕКАБРЯ 2026 · МСК':page==='funnel'?'ПО ДАТЕ ЗАКАЗА · 30 ДНЕЙ':page==='goods'?'ТЕКУЩИЙ ПРАЙС · ОСТАТКИ WB':page==='settings'?'СИСТЕМА':'ПО ДАТЕ ОПЕРАЦИИ · МСК';
  $('actions').innerHTML=['settings','ship','funnel','goods'].includes(page)?'':'<div class="tabs">'+[7,14,30,90].map(n=>'<button data-period="'+n+'" class="'+(period===n?'selected':'')+'">'+n+' дн.</button>').join('')+'</div><button id="dates">'+date(start)+' — '+date(end)+'</button>';
- const errors=Object.entries(data.errors).filter(([k,v])=>v).map(([k,v])=>({funnel:'Воронка',prices:'Прайс',sales:'Продажи',ship:'Поставки',media:'Фото'}[k]+' · '+v));
+ const errors=Object.entries(data.errors).filter(([k,v])=>v).map(([k,v])=>({promotion:'Реклама WB',finance:'Финансы',funnel:'Воронка',prices:'Прайс',sales:'Продажи',ship:'Поставки',media:'Фото'}[k]+' · '+v));
  $('warning').textContent=errors.length?errors.join(' / ')+'. Показаны последние доступные данные.':'';
  $('view').innerHTML=(!cache.sales&&['home','sales','cost'].includes(page))?empty('Ожидаем статистику продаж WB'):({home:overview,finance:profitView,profit:profitView,units:unitReport,sales:overview,goods:catalog,cost:catalog,trial:trialView,funnel:catalog,ads,ship:shipments,settings})[page]();
  if(['profit','finance'].includes(page)&&!profitLoading&&(profitKey!==currentProfitKey()||Date.now()-profitAt>120000))readProfit();
@@ -519,7 +520,7 @@ function render(){
  if($('csv'))$('csv').onclick=download;
 }
 function download(){
- let h=['profit','finance'].includes(page)?['Артикул продавца','WB','Название','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','К оплате WB','Прибыль','На единицу','Валюта']:page==='trial'?['Дата МСК','WB','Артикул','Название','Операция','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB','Эквайринг','Валюта']:page==='ship'?['Товар','WB','Артикул продавца','Шт.','Статус','МСК','Поставка','Задание']:page==='units'?['Артикул продавца','WB',...headers.slice(1)]:page==='sales'?headers:['Товар','WB','Артикул продавца',...headers.slice(1)];
+ let h=['profit','finance'].includes(page)?['Артикул продавца','WB','Название','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','Реклама WB','После рекламы WB','Прибыль','На единицу','Валюта']:page==='trial'?['Дата МСК','WB','Артикул','Название','Операция','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB','Эквайринг','Валюта']:page==='ship'?['Товар','WB','Артикул продавца','Шт.','Статус','МСК','Поставка','Задание']:page==='units'?['Артикул продавца','WB',...headers.slice(1)]:page==='sales'?headers:['Товар','WB','Артикул продавца',...headers.slice(1)];
  let csv=[h,...exportRows].map(r=>r.map(x=>'"'+(typeof x==='number'?String(Math.round(x*100)/100).replace('.',','):String(x??'').replace(/^[\s]*[=+@-]/,"'$&")).replaceAll('"','""')+'"').join(';')).join('\r\n');
  let a=document.createElement('a');a.download='Lumo-'+page+'-'+data.today+'.csv';a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
@@ -569,7 +570,7 @@ async function load(force=false){
  if(page==='units'&&!unitLoading&&!$('modal').open&&!document.activeElement?.matches('input,select')&&Date.now()-unitLoadedAt>120000)readUnits();
  if(!force&&key===lastRender){warning.textContent=warning.textContent.startsWith('Не удалось обновить')?'':warning.textContent;return}
  if($('modal').open||document.activeElement?.matches('input,select')||($('adsForm')&&page==='ads'&&lastRender))return;
- await Promise.all(Object.keys(s.times).map(async k=>{if(k!=='finance'&&s.times[k]&&cache[k]?.time!==s.times[k])cache[k]=await api(k)}));
+ await Promise.all(Object.keys(s.times).map(async k=>{if(k!=='promotion'&&k!=='finance'&&s.times[k]&&cache[k]?.time!==s.times[k])cache[k]=await api(k)}));
  data=s;if(page==="finance"&&!end)lastWeek();if(!end||period){end=s.today;start=shift(end,1-period)}
  lastRender=key;build();render()
  }catch(err){console.error(err);$('warning').textContent='Не удалось обновить кабинет. Проверьте локальный сервер.'}finally{inflight=false}

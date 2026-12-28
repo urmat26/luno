@@ -1,3 +1,4 @@
+import {promotion} from './promotion.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {trialReport} from './trial.mjs';
 import {profitReport} from './profit.mjs';
@@ -88,7 +89,7 @@ async function getWB(host,path,body){
 }
 async function collect(k,minutes,fn){
  const cached=value(k);
- const upgrade=(k==='finance'&&cached?.version!==4)||(k==='sales'&&cached?.version!==2);
+ const upgrade=(k==='finance'&&cached?.version!==5)||(k==='sales'&&cached?.version!==2);
  if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||(!upgrade&&Date.now()-(cached?.time||0)<minutes*60000))return;
  pending.add(k);
  try{const data=await fn();meta.run(k,JSON.stringify({...data,time:Date.now()}));delete errors[k]}
@@ -97,6 +98,20 @@ async function collect(k,minutes,fn){
 }
 function refreshData(){
  return Promise.all([
+ collect('promotion',180,async()=>{
+  const load=offset=>promotion(path=>getWB('advert-api',path),wait,(i=0)=>day(offset+i));
+  const latest=await load(0);
+  let old=value('promotion');
+  for(const offset of [30,60]){
+   if(old?.start<=day(89)&&old.end>=day(30)){
+    latest.rows.push(...old.rows.filter(r=>r.date>=day(89)&&r.date<latest.start));latest.start=day(89);break
+   }
+   meta.run('promotion',JSON.stringify({...latest,time:Date.now()}));
+   await wait(21000);
+   const previous=await load(offset);latest.rows.push(...previous.rows);latest.start=previous.start;
+  }
+  return latest
+ }),
  collect('prices',20,async()=>{
  const list={};for(let offset=0;;offset+=1000){
  const {data}=await getWB('discounts-prices-api','/api/v2/list/goods/filter?limit=1000&offset='+offset);
@@ -146,7 +161,7 @@ function refreshData(){
    logistics:number(r.deliveryService),transport:number(r.rebillLogisticCost),storage:number(r.paidStorage),
    commission:fee,acquiring:sign&&number(r.acquiringFee)!=null?sign*Math.abs(number(r.acquiringFee)):null,
    retail:number(r.retailAmount),pay:number(r.forPay),quantity:number(r.quantity),
-   penalty:number(r.penalty),acceptance:number(r.paidAcceptance),deduction:number(r.deduction),
+   penalty:number(r.penalty),acceptance:number(r.paidAcceptance),adBill:/WB\s+Продвижение/i.test(r.bonusTypeName||""),deduction:number(r.deduction),
    additional:number(r.additionalPayment),cashback:number(r.cashbackAmount),
    cashbackCommission:number(r.cashbackCommissionChange),schedule:number(r.paymentSchedule)});
  if(commission!=null&&!Number.isFinite(commission))throw Error();
@@ -157,7 +172,7 @@ function refreshData(){
  if(!/^\d+$/.test(next)||BigInt(next)<=BigInt(cursor))throw Error();
  cursor=next;await wait(61000)
  }
- return {rows,details,start,end,count,dates:[...dates],version:4}
+ return {rows,details,start,end,count,dates:[...dates],version:5}
  }),
  collect('media',360,async()=>({list:(await (await fetch('https://cdn.wbbasket.ru/api/v3/upstreams',{signal:timeout(9000)})).json()).recommend.mediabasket_route_map[0].hosts.filter(h=>/^basket-\d+\.(wbcontent\.net|wbbasket\.ru)$/.test(h.host))}))
  ])
@@ -177,11 +192,11 @@ if(req.method==='GET'){
  if(pathName==='/api/profit'){
   const q=new URL(req.url,'http://localhost').searchParams,from=q.get('from'),to=q.get('to');
   if(!/^\d{4}-\d\d-\d\d$/.test(from||'')||!/^\d{4}-\d\d-\d\d$/.test(to||'')||from>to||Date.parse(to)-Date.parse(from)>89*86400000||!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to)))return send(400,{});
-  return send(200,profitReport(value('finance'),value('inputs')||{},await profitConfig(),from,to,errors.finance||''))
+  return send(200,profitReport(value('finance'),value('inputs')||{},await profitConfig(),from,to,errors.finance||'',value('promotion'),errors.promotion))
  }
  if(pathName==='/api/trial')return send(200,trialReport(value('sales'),value('finance'),errors));
 if(pathName==='/api/state'){
- const times=Object.fromEntries(['funnel','media','prices','sales','finance'].map(k=>[k,db.prepare("SELECT json_extract(value,'$.time') t FROM meta WHERE key=?").get(k)?.t]));
+ const times=Object.fromEntries(['funnel','media','prices','sales','finance','promotion'].map(k=>[k,db.prepare("SELECT json_extract(value,'$.time') t FROM meta WHERE key=?").get(k)?.t]));
  return send(200,{today:day(),times,errors:{...errors,ship:lastError},pending:[...pending],busy,orders:state.orders.map(o=>({...o,...card(o.nmId)})),sync:state.lastSync,settings:value('inputs')||{costs:{},ads:{}}})
  }
  if(/^\/api\/(prices|media|sales|funnel|finance)$/.test(pathName))return send(200,value(pathName.slice(5))||{});

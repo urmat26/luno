@@ -1,7 +1,7 @@
 const cash=v=>v==null||!Number.isFinite(Number(v))?0:Math.round(Number(v)*100);
 const day=s=>typeof s==='string'?s.slice(0,10):'';
 const monday=s=>{const d=new Date(s+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);return d.toISOString().slice(0,10)};
-const fields=['revenue','pay','commission','acquiring','logistics','storage','other'];
+const fields=['revenue','pay','commission','acquiring','logistics','storage','other','adSpend','adBill'];
 function blank(id,article='',title=''){return {id,article,title,sales:0,returns:0,...Object.fromEntries(fields.map(k=>[k,0])),allocated:false}}
 function spread(amount,targets,key){
  if(!amount||!targets.length)return false;
@@ -31,11 +31,12 @@ function calculate(details,settings,cfg,currency,from,to,complete){
   r.commission+=cash(f.commission);r.acquiring+=cash(f.acquiring);
   r.logistics+=cash(f.logistics)+cash(f.transport);r.storage+=cash(f.storage);
   // WB records deductions and additional payments with their accounting signs.
-  r.other+=cash(f.penalty)+cash(f.acceptance)+cash(f.deduction)+cash(f.additional)+cash(f.schedule);
+  r.adSpend+=cash(f.adSpend);r.adBill+=f.adBill?cash(f.deduction):0;
+  r.other+=cash(f.penalty)+cash(f.acceptance)+(f.adBill?0:cash(f.deduction))+cash(f.additional)+cash(f.schedule);
   if(f.sign)r.other+=f.sign*(cash(f.cashback)+cash(f.cashbackCommission));
  }
  const rows=[...map.values()];
- for(const k of fields){if(spread(common[k],rows,k))common[k]=0}
+ for(const k of fields){if(k!=="adBill"&&spread(common[k],rows,k))common[k]=0}
  const rate=cfg.rubPerKgs>0?cfg.rubPerKgs:null;
  const convertRub=v=>v===0?0:currency==='RUB'?v:currency==='KGS'&&rate?v/rate:null;
  for(const r of rows){
@@ -46,7 +47,7 @@ function calculate(details,settings,cfg,currency,from,to,complete){
   r.purchase=net===0?0:r.unitCost==null?null:Math.round(r.unitCost*100*net);
   const fulfillment=convertRub(80);
   r.fulfillment=r.sales===0?0:fulfillment==null?null:Math.round(fulfillment*100*r.sales);
-  r.profit=r.purchase==null||r.fulfillment==null?null:r.pay-r.logistics-r.storage-r.other-r.purchase-r.fulfillment;
+  r.profit=r.purchase==null||r.fulfillment==null?null:r.pay-r.logistics-r.storage-r.other-r.adSpend-r.purchase-r.fulfillment;
   r.perUnit=r.profit!=null&&net>0?Math.round(r.profit/net):null;
   r.net=net;r.margin=r.profit!=null&&r.revenue>0?r.profit/r.revenue*100:null;
  }
@@ -60,24 +61,27 @@ function calculate(details,settings,cfg,currency,from,to,complete){
  const nullableSum=k=>rows.some(r=>r[k]==null)?null:rows.reduce((s,r)=>s+r[k],0);
  totals.purchase=nullableSum('purchase');totals.fulfillment=nullableSum('fulfillment');
  totals.profit=totals.purchase==null||totals.fulfillment==null?null:
-  totals.pay-totals.logistics-totals.storage-totals.other-totals.purchase-totals.fulfillment;
+  totals.pay-totals.logistics-totals.storage-totals.other-totals.adSpend-totals.purchase-totals.fulfillment;
  totals.net=totals.sales-totals.returns;
  totals.perUnit=totals.profit!=null&&totals.net>0?Math.round(totals.profit/totals.net):null;
  totals.margin=totals.profit!=null&&totals.revenue>0?totals.profit/totals.revenue*100:null;
  totals.allocated=rows.some(r=>r.allocated);
  const unpack=r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,typeof v==='number'&&!['id','sales','returns','net','margin','unitCost'].includes(k)?v/100:v]));
- return {rows:rows.map(unpack),totals:unpack(totals),unallocated:fields.some(k=>common[k]!==0),complete}
+ return {rows:rows.map(unpack),totals:unpack(totals),unallocated:fields.some(k=>k!=="adBill"&&common[k]!==0),complete}
 }
-export function profitReport(finance,settings,cfg,from,to,error=''){
+export function profitReport(finance,settings,cfg,from,to,error='',ads,adError=''){
  settings??={};cfg??={};
- const details=finance?.version>=3?finance.details:null;
+ let details=finance?.version>=3?finance.details:null;
  const currencies=new Set((details||[]).map(r=>r.currency).filter(Boolean));
  const currency=currencies.size===1?[...currencies][0]:null;
  if(!details||!currency||from<finance.start||to>finance.end)return {
   ready:false,currency,error,reason:!details?'Ожидаем финансовую детализацию WB.':!currency?'Валюта отчёта не определена или валют несколько.':'Выберите даты в пределах загруженных 90 дней.',config:cfg};
  if(!['KGS','RUB'].includes(currency))return {ready:false,currency,reason:'Для валюты отчёта пока нет пересчёта.',config:cfg};
  if(!details.some(r=>r.date>=from&&r.date<=to))return {ready:false,currency,reason:'В финансовой детализации WB нет строк за выбранный период.',config:cfg};
+ if(finance.version<5)return {ready:false,reason:'Обновляем детализацию WB для отделения рекламных списаний.',error,config:cfg};
  const complete=finance.version>=4;
+ const adReady=!!(finance.version>=5&&ads?.start<=from&&ads.end>=to&&ads.rows.every(x=>x.currency===currency));
+ if(adReady)details=details.concat(ads.rows);
  const result=calculate(details,settings,cfg,currency,from,to,complete);
  const weeks=new Map();
  for(const f of details){if(f.date<from||f.date>to)continue;const w=monday(f.date);if(!weeks.has(w))weeks.set(w,[]);weeks.get(w).push(f)}
@@ -85,5 +89,9 @@ export function profitReport(finance,settings,cfg,from,to,error=''){
   const t=calculate(rs,settings,cfg,currency,from,to,complete).totals;
   return {week,revenue:t.revenue,profit:t.profit}
  });
- return {ready:true,currency,complete,error,config:cfg,time:finance.time,from,to,...result,series}
+ if(!adReady){
+  for(const row of [...result.rows,result.totals])row.profit=row.perUnit=row.margin=row.adSpend=null;
+  for(const point of series)point.profit=null;
+ }
+ return {ready:true,adReady,adError,adTime:ads?.time,currency,complete,error,config:cfg,time:finance.time,from,to,...result,series}
 }

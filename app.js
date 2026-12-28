@@ -338,7 +338,7 @@ function dates(){
  dialog('Период продаж','<form id="range"><div class="forms"><label>С<input type="date" name="from" required min="'+lo+'" max="'+data.today+'" value="'+start+'"></label><label>По<input type="date" name="until" required min="'+lo+'" max="'+data.today+'" value="'+end+'"></label></div><button class="primary">Применить</button></form>');
  $('range').onsubmit=ev=>{ev.preventDefault();let f=ev.target;if(f.from.value>f.until.value)return alert('Проверьте порядок дат');start=f.from.value;end=f.until.value;period=0;$('modal').close();pg=0;build();render()}
 }
-let profitData=null,profitKey='',profitLoading=false,profitAt=0,profitError='';
+let profitData=null,profitKey='',profitLoading=false,profitAt=0,profitError='',selectedProfitId=null;
 const currentProfitKey=()=>start+'_'+end+'_'+(data.times?.finance||'')+'_'+JSON.stringify(data.settings?.costs||{});
 async function readProfit(){
  if(profitLoading||!start||!end)return;
@@ -382,16 +382,29 @@ function profitView(){
  (t.purchase==null?notice('Заполните себестоимость товаров в таблице. Итоговая прибыль появится после заполнения.'):'')+
  (d.unallocated?notice('Есть удержания без артикула, которые невозможно распределить без продаж. Они учтены в общем итоге.'):'')+
  (d.error?notice('Последняя ошибка WB: '+e(d.error)):'');
- const rows=d.rows.map(r=>({...r,title:r.title||items[r.id]?.title||'',article:r.article||items[r.id]?.article||''})).filter(search).sort((a,b)=>(b.profit??-Infinity)-(a.profit??-Infinity));
+ const allRows=d.rows.map(r=>({...r,title:r.title||items[r.id]?.title||'',article:r.article||items[r.id]?.article||''})).sort((a,b)=>(b.profit??-Infinity)-(a.profit??-Infinity)||b.revenue-a.revenue);
+ const selected=allRows.find(r=>r.id===selectedProfitId)||allRows[0];
+ if(selected)selectedProfitId=selected.id;
+ const rows=allRows.filter(search);
  headers=['Товар','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','Прибыль','На единицу'];
  exportRows=rows.map(r=>[r.article,r.id,r.title,r.sales,r.returns,r.revenue,r.commission,r.acquiring,r.logistics,r.storage,r.fulfillment,r.purchase,r.other,r.profit,r.perUnit,d.currency]);
  const tableView=list('Прибыль по артикулам', '<button data-profit-rate class="link">Курс валют</button>',rows,r=>tr([
   product(items[r.id]||r)+(r.allocated?'<small>Часть расходов распределена</small>':''),
   num(r.sales),num(r.returns),fmt(r.revenue),fmt(r.commission),fmt(r.acquiring),fmt(r.logistics),fmt(r.storage),fmt(r.fulfillment),
   '<button class="link" data-profitcost="'+r.id+'">'+(r.purchase==null?'Указать':fmt(r.purchase))+'</button>',fmt(r.other),
-  '<b>'+fmt(r.profit)+'</b>','<button class="link" data-profitdetail="'+r.id+'">'+fmt(r.perUnit)+'</button>'
+   '<b>'+fmt(r.profit)+'</b>','<button class="link" data-profitselect="'+r.id+'">'+fmt(r.perUnit)+' · Карточка</button>'
  ]));
- return hero+metrics+warnings+'<details class="gap unitNotes"><summary>Как считается прибыль</summary><p>К перечислению за товар уже учитывает комиссию и эквайринг. Из выплаты вычитаются логистика, хранение, прочие удержания WB, закупка и фулфилмент 80 ₽ за каждую продажу.</p><p>Закупка рассчитывается по введённой стоимости и количеству продаж за вычетом возвратов. Предполагается, что возврат можно продать снова. Расходы без артикула распределяются пропорционально положительной выручке.</p><p>Расчёт не включает налоги и внешнюю рекламу. Сверка с фактическим банковским выводом требует учёта всех корректировок WB.</p></details><div class="gap">'+tableView+'</div>';
+ return (selected?profitPanel(selected,d,fmt):'')+hero+metrics+warnings+'<details class="gap unitNotes"><summary>Как считается прибыль</summary><p>К перечислению за товар уже учитывает комиссию и эквайринг. Из выплаты вычитаются логистика, хранение, прочие удержания WB, закупка и фулфилмент 80 ₽ за каждую продажу.</p><p>Закупка рассчитывается по введённой стоимости и количеству продаж за вычетом возвратов. Предполагается, что возврат можно продать снова. Расходы без артикула распределяются пропорционально положительной выручке.</p><p>Расчёт не включает налоги и внешнюю рекламу. Сверка с фактическим банковским выводом требует учёта всех корректировок WB.</p></details><div class="gap">'+tableView+'</div>';
+}
+function profitPanel(r,d,fmt){
+ const per=v=>r.net>0&&v!=null?v/r.net:null;
+ const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика и перевозка',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['Прибыль',r.profit]];
+ return '<section class="profitPanel" id="profitPanel"><div class="row"><h2>Карточка прибыли товара</h2><button class="link" data-profitcost="'+r.id+'">Изменить закупку</button></div>'+
+  '<div class="profitPanelHead">'+product({...items[r.id],...r})+'<div class="profitHighlight"><small>Прибыль на единицу</small><strong>'+fmt(r.perUnit)+'</strong><small>За период · '+fmt(r.profit)+'</small></div></div>'+
+  table(['Статья','За период','На единицу'],entries.map(([k,v])=>tr([k==='Прибыль'?'<b>Прибыль</b>':k,fmt(v),fmt(per(v))])))+
+  '<small>Продано '+num(r.sales)+' шт. · Возвраты '+num(r.returns)+' шт. Комиссия и эквайринг уже учтены в выплате. Фулфилмент 80 ₽ за продажу.</small>'+
+  (r.allocated?notice('Часть расходов распределена по выручке.'): '')+
+  (r.profit==null?notice('Для расчёта прибыли укажите закупку и, при необходимости, курс валют.'): '')+'</section>';
 }
 function profitRate(){
  dialog('Курс рубля к сому','<form id="rateForm"><p>Сколько рублей стоит 1 сом? Курс нужен для перевода фулфилмента 80 ₽ и рублёвой закупки в валюту отчёта.</p>'+field('rate','₽ за 1 сом',profitData?.config?.rubPerKgs)+'<button class="primary gap">Сохранить курс</button><p id="rateError"></p></form>');
@@ -490,6 +503,7 @@ document.addEventListener('click',ev=>{
  const el=ev.target.closest('button,[data-id]');if(!el)return;
  const d=el.dataset;
  if('profitRate' in d)return profitRate();
+ if(d.profitselect){selectedProfitId=+d.profitselect;render();$('profitPanel')?.scrollIntoView({behavior:'smooth',block:'start'});return}
  if(d.profitdetail)return profitDetail(+d.profitdetail);
  if(d.profitcost)return profitCost(+d.profitcost);
  if(d.plan)return planShop(+d.plan);

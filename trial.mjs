@@ -24,7 +24,7 @@ function distribute(c,targets,k,kind){
  targets.forEach((r,i)=>add(r,k,sign*(base+(i<extra?1:0)),kind));return true
 }
 export function trialReport(sales,finance,errors={}){
- const detail=finance?.version===3?finance.details:null;
+ const detail=finance?.version>=3?finance.details:null;
  const currencySet=new Set((detail||[]).map(r=>r.currency).filter(Boolean));
  const currency=currencySet.size===1?[...currencySet][0]:null;
  const rows=[],byKey=new Map(),bySrid=new Map(),unidentified=new Set();

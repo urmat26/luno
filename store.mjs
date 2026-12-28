@@ -1,5 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import {trialReport} from './trial.mjs';
+import {profitReport} from './profit.mjs';
 export function createStore(filename,token){
 const db=new DatabaseSync(filename);
 db.exec('CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, data TEXT NOT NULL, delivery_seen TEXT); CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT)');
@@ -22,6 +23,21 @@ async function enrich(rows){
  }}))
 }
 function value(k){return JSON.parse(db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value||'null')}
+async function profitConfig(){
+ const manual=value('profitConfig');if(manual?.rubPerKgs)return {...manual,source:'manual'};
+ const cached=value('nbkrRate');if(cached&&Date.now()-cached.fetched<21600000)return cached;
+ try{
+  const res=await fetch('https://www.nbkr.kg/XML/daily.xml',{redirect:'error',signal:timeout(8000)});
+  if(!res.ok)throw Error();
+  const xml=await res.text(),block=xml.match(/<Currency ISOCode="RUB">([\s\S]*?)<\/Currency>/)?.[1];
+  const nominal=Number(block?.match(/<Nominal>([\d.,]+)<\/Nominal>/)?.[1]?.replace(',','.'));
+  const valueRub=Number(block?.match(/<Value>([\d.,]+)<\/Value>/)?.[1]?.replace(',','.'));
+  const date=xml.match(/<CurrencyRates[^>]*Date="([^"]+)"/)?.[1];
+  if(!(nominal>0&&valueRub>0&&date))throw Error();
+  const out={rubPerKgs:nominal/valueRub,source:'НБКР',date,fetched:Date.now()};
+  meta.run('nbkrRate',JSON.stringify(out));return out
+ }catch{return cached?{...cached,stale:true}:{}}
+}
 function card(id){return value('card'+id)}
 let state=value('manifestV2')||{orders:[]};
 async function sync(){
@@ -72,7 +88,7 @@ async function getWB(host,path,body){
 }
 async function collect(k,minutes,fn){
  const cached=value(k);
- const upgrade=(k==='finance'&&cached?.version!==3)||(k==='sales'&&cached?.version!==2);
+ const upgrade=(k==='finance'&&cached?.version!==4)||(k==='sales'&&cached?.version!==2);
  if(stopped||!token||pending.has(k)||Date.now()<(retryAfter[k]||0)||(!upgrade&&Date.now()-(cached?.time||0)<minutes*60000))return;
  pending.add(k);
  try{const data=await fn();meta.run(k,JSON.stringify({...data,time:Date.now()}));delete errors[k]}
@@ -129,7 +145,10 @@ function refreshData(){
    article:r.vendorCode||'',title:r.title||'',currency:r.currency||'',
    logistics:number(r.deliveryService),transport:number(r.rebillLogisticCost),storage:number(r.paidStorage),
    commission:fee,acquiring:sign&&number(r.acquiringFee)!=null?sign*Math.abs(number(r.acquiringFee)):null,
-   retail:number(r.retailAmount),pay:number(r.forPay)});
+   retail:number(r.retailAmount),pay:number(r.forPay),quantity:number(r.quantity),
+   penalty:number(r.penalty),acceptance:number(r.paidAcceptance),deduction:number(r.deduction),
+   additional:number(r.additionalPayment),cashback:number(r.cashbackAmount),
+   cashbackCommission:number(r.cashbackCommissionChange),schedule:number(r.paymentSchedule)});
  if(commission!=null&&!Number.isFinite(commission))throw Error();
  if(logistics||storage||sign&&commission!=null)rows.push({date,id:Number(r.nmId)||0,logistics,storage,commission:sign&&commission!=null?sign*Math.abs(commission):null,sign,currency:r.currency||'RUB'})
  }
@@ -138,7 +157,7 @@ function refreshData(){
  if(!/^\d+$/.test(next)||BigInt(next)<=BigInt(cursor))throw Error();
  cursor=next;await wait(61000)
  }
- return {rows,details,start,end,count,dates:[...dates],version:3}
+ return {rows,details,start,end,count,dates:[...dates],version:4}
  }),
  collect('media',360,async()=>({list:(await (await fetch('https://cdn.wbbasket.ru/api/v3/upstreams',{signal:timeout(9000)})).json()).recommend.mediabasket_route_map[0].hosts.filter(h=>/^basket-\d+\.(wbcontent\.net|wbbasket\.ru)$/.test(h.host))}))
  ])
@@ -155,6 +174,11 @@ return {
  },
  stop(){stopped=true;controller.abort();intervals.forEach(clearInterval);const close=setInterval(()=>{if(!pending.size&&!busy){clearInterval(close);db.close()}},500);close.unref()},async serve(req,pathName,send){
 if(req.method==='GET'){
+ if(pathName==='/api/profit'){
+  const q=new URL(req.url,'http://localhost').searchParams,from=q.get('from'),to=q.get('to');
+  if(!/^\d{4}-\d\d-\d\d$/.test(from||'')||!/^\d{4}-\d\d-\d\d$/.test(to||'')||from>to||Date.parse(to)-Date.parse(from)>89*86400000||!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to)))return send(400,{});
+  return send(200,profitReport(value('finance'),value('inputs')||{},await profitConfig(),from,to,errors.finance||''))
+ }
  if(pathName==='/api/trial')return send(200,trialReport(value('sales'),value('finance'),errors));
 if(pathName==='/api/state'){
  const times=Object.fromEntries(['funnel','media','prices','sales','finance'].map(k=>[k,db.prepare("SELECT json_extract(value,'$.time') t FROM meta WHERE key=?").get(k)?.t]));
@@ -163,6 +187,12 @@ if(pathName==='/api/state'){
  if(/^\/api\/(prices|media|sales|funnel|finance)$/.test(pathName))return send(200,value(pathName.slice(5))||{});
  }
  if(req.method==='POST'&&req.headers['x-requested-with']==='lumo'){
+ if(pathName==='/api/profit-config'){
+  let raw='';for await(const part of req){raw+=part;if(raw.length>1024)return send(413,{})}
+  const cfg=JSON.parse(raw),rate=cfg.rubPerKgs;
+  if(rate!==null&&(!Number.isFinite(rate)||rate<=0||rate>1000))return send(400,{});
+  const out={rubPerKgs:rate};meta.run('profitConfig',JSON.stringify(out));return send(200,out)
+ }
  if(pathName==='/api/sync'){if(!busy&&Date.now()-Date.parse(state.lastSync||'2000')>30000)sync();refreshData();return send(202,{})}
  if(pathName==='/api/inputs'){
  let raw='';for await(const part of req){raw+=part;if(raw.length>2000000)return send(413,{})}

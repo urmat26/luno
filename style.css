@@ -32,3 +32,23 @@ body:not(.locked)>#gate,.locked>aside,.locked>main,.locked>#toast,.locked>dialog
 @media(max-width:600px){#switcher{justify-self:start;gap:4px;padding:5px 7px}#switcher small{font-size:11px}#switcher .shopText{overflow:hidden}}
 @media(max-width:375px){#shopCount{display:none}}
 .unitNotes{border:1px solid #dbe6e3;background:#fff;border-radius:14px;padding:15px 18px;font-size:14px;color:#435d5a}.unitNotes p{margin-top:12px}.unitNotes summary{font-weight:600;color:#116657}.unitBoxes{grid-template-columns:1.15fr 1fr}.unitBoxes .row span{font-size:14px}.unitSwitch button{white-space:normal;overflow-wrap:anywhere}.unitBoxes .compact b{overflow-wrap:anywhere}.unitBoxes button.link{margin-top:4px}@media(max-width:960px){.unitBoxes{grid-template-columns:1fr}}
+
+/* Financial overview */
+.profitHero{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(240px,1fr);gap:16px;margin-bottom:16px}
+.profitHeroMain,.profitBreak{border-radius:22px;padding:22px;min-width:0}
+.profitHeroMain{background:radial-gradient(ellipse at 95% 0%,#253e60 0%,transparent 48%),#142539;color:#fff;display:grid;grid-template-columns:1fr 1.2fr;align-items:center;gap:6px 18px}
+.profitHeroMain small,.profitHeroMain strong,.profitHeroMain b{display:block}
+.profitHeroMain small{color:#c4d5df;font-size:13px}
+.profitHeroMain strong{font-size:clamp(26px,3.5vw,48px);letter-spacing:-1.5px;line-height:1.15;overflow-wrap:anywhere}
+.profitHeroMain b{font-size:clamp(18px,2vw,27px);letter-spacing:-.5px}
+.profitHeroMain .profitChart,.profitHeroMain .profitDates,.profitHeroMain .profitLegend{grid-column:1/-1}
+.profitChart{width:100%;max-height:180px;display:block}
+.profitDates,.profitLegend{display:flex;justify-content:space-between;font-size:12px;color:#c4d5df}
+.profitLegend{justify-content:flex-end;gap:14px}.profitLegend span:first-child{color:#b9ed67}.profitLegend span:last-child{color:#83a5ff}
+.profitBreak{background:#fff;border:1px solid #dce7e5}
+.profitBreak h2{margin:0 0 14px;font-size:19px}
+.profitBar{display:flex;overflow:hidden;height:12px;border-radius:9px;background:#e5eeec;margin:12px 0}
+.profitBar i{height:100%}
+.profitParts>div{display:grid;grid-template-columns:9px minmax(0,1fr) auto;gap:7px;align-items:center;font-size:13px;padding:5px 0}
+.profitParts i{width:8px;height:8px;border-radius:50%}.profitParts b{text-align:right}
+@media(max-width:1100px){.profitHero{grid-template-columns:1fr}.profitHeroMain{display:block}.profitHeroMain>*{margin-bottom:8px}}

@@ -51,6 +51,8 @@ function calculate(details,settings,cfg,currency,from,to,complete){
   r.net=net;r.margin=r.profit!=null&&r.revenue>0?r.profit/r.revenue*100:null;
  }
  const totals=blank(0);
+ totals.penalties=0;totals.deductions=0;
+ for(const f of details)if(day(f.date)>=from&&day(f.date)<=to){totals.penalties+=cash(f.penalty);totals.deductions+=cash(f.deduction)}
  for(const r of [...rows,common]){
   for(const k of fields)totals[k]+=r[k];
   totals.sales+=r.sales;totals.returns+=r.returns

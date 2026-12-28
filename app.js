@@ -4,8 +4,8 @@ const shapes={home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',sales:'M
 const icon=k=>'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+shapes[k]+'"/></svg>';
 shapes.units='M3 20V8h4v12zM10 20V3h4v17zM17 20V12h4v8z';
 shapes.trial='M5 3h14v18H5zM8 8h8M8 12h8M8 16h5';
-shapes.profit=shapes.money;
-const pages={home:'Обзор',profit:'Прибыль',sales:'Продажи',funnel:'Воронка',goods:'Цены и остатки',ship:'Отправления',units:'Юнит-экономика',cost:'Себестоимость',trial:'Пробный отчёт',ads:'Реклама',settings:'Данные и расчёты'};
+shapes.profit=shapes.money;shapes.finance=shapes.trial;
+const pages={home:'Обзор',finance:'Фин. отчёт',profit:'Прибыль',sales:'Продажи',funnel:'Воронка',goods:'Цены и остатки',ship:'Отправления',units:'Юнит-экономика',cost:'Себестоимость',trial:'Пробный отчёт',ads:'Реклама',settings:'Данные и расчёты'};
 const num=(n,d=0)=>n==null||!Number.isFinite(n)?'—':n.toLocaleString('ru-RU',{maximumFractionDigits:d}),rub=n=>n==null?'—':num(n,2)+' ₽',pct=(x,y)=>x!=null&&y>0?num(x*100/y,1)+'%':'—',sum=(a,k)=>a.reduce((s,x)=>s+(x[k]||0),0),date=(x,full=false)=>x?new Date(x).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'short',...(full?{hour:'2-digit',minute:'2-digit'}:{})}):'—';
 let data={},cache={},items={},all=[],sales=[],period=30,end='',start='',page='home',filter='',q='',sort='',supply='',single=false,pg=0,visible=[],exportRows=[],headers=[],lastRender='',inflight=false,chartKey='net',orderList=[],limit=30;
 const shift=(s,n)=>new Date(Date.parse(s)+n*86400000).toISOString().slice(0,10);
@@ -345,7 +345,7 @@ async function readProfit(){
  const key=currentProfitKey();profitLoading=true;profitError='';
  try{profitData=await api('profit?'+new URLSearchParams({from:start,to:end}));profitKey=key}
  catch{profitError='Не удалось загрузить расчёт прибыли.';profitKey=key}
- finally{profitLoading=false;profitAt=Date.now();if(page==='profit'&&!$('modal').open)render()}
+ finally{profitLoading=false;profitAt=Date.now();if(['profit','finance'].includes(page)&&!$('modal').open)render()}
 }
 function profitChart(series,fmt){
  if(!series.length)return empty('Нет данных по неделям.');
@@ -363,6 +363,35 @@ function profitChart(series,fmt){
  return '<svg class="profitChart" role="img" aria-label="Выручка и расчётная прибыль по неделям" viewBox="0 0 '+w+' '+h+'">'+
  Array.from({length:4},(_,i)=>'<path d="M'+p+' '+(p+i*(h-2*p)/3)+' H'+(w-p)+'" stroke="#ffffff22" stroke-dasharray="4 5"/>').join('')+
  line('revenue','#83a5ff')+line('profit','#b9ed67')+'</svg><div class="profitDates"><span>'+date(series[0].week)+'</span><span>'+date(series.at(-1).week)+'</span></div>';
+}
+const bankEntries=new Map();
+let reportLink;
+function financeSummary(d,fmt){
+ const t=d.totals,key=[start,end,d.currency].join('/');
+ const payout=Math.round((t.pay-t.logistics-t.storage-t.other)*100)/100;
+ if(reportLink?.date===start&&end===shift(start,6)&&d.currency==='KGS'&&reportLink.total===payout){
+  bankEntries.set(key,reportLink.received);reportLink=null;
+ }
+ const received=bankEntries.get(key);
+ const sold=d.rows.filter(r=>r.net>0),known=sold.filter(r=>r.profit!=null);
+ const knownProfit=known.reduce((a,r)=>a+r.profit,0);
+ const diff=received==null?null:Math.round((payout-received)*100)/100;
+ const steps=[['Выручка после возвратов',t.revenue],['Комиссия WB',-t.commission],['Эквайринг',-t.acquiring]];
+ const adj=Math.round((t.pay-t.revenue+t.commission+t.acquiring)*100)/100;
+ if(adj)steps.push(['Разница до выплаты за товар',adj]);
+ steps.push(['К перечислению за товар',t.pay],['Логистика и перевозка',-t.logistics],['Хранение',-t.storage]);
+ if(d.complete){
+  steps.push(['Удержания и выплаты',-t.deductions],['Штрафы',-t.penalties]);
+  const rest=Math.round((t.other-t.deductions-t.penalties)*100)/100;
+  if(rest)steps.push(['Другие операции WB',-rest]);
+ }
+ steps.push(['К оплате по детализации WB',payout],['Фулфилмент · 80 ₽ × '+num(t.sales),t.fulfillment==null?null:-t.fulfillment],['Закупка',t.purchase==null?null:-t.purchase],['Прибыль до налогов и внешней рекламы',t.profit]);
+ return '<div class="finWeek"><button data-week="-7">← Неделя</button><b>'+date(start)+' — '+date(end)+'</b><button data-week="7" '+(shift(start,7)>data.today?'disabled':'')+'>Неделя →</button></div>'+
+ (!d.complete?notice('Предварительный расчёт. Детализация удержаний ещё загружается.'):'')+
+ cards(tile('Выручка',fmt(t.revenue),num(t.net)+' шт. после возвратов','sales'),tile('К оплате WB',fmt(payout),'Расчёт по операциям','money',true),tile('На счёт',fmt(received),'По введённой сумме','money'),tile('Разница',fmt(diff),'К оплате минус поступление','back'))+
+ '<div class="finGrid">'+section('От выручки до прибыли',table(['Операция',e(d.currency)],steps.map(([k,v])=>tr([k,'<b>'+fmt(v)+'</b>']))))+
+ section('Сверка с банком','<form id="bankForm">'+field('received','Поступило на счёт, '+e(d.currency),received,'0.01')+'<button class="primary gap">Сверить</button></form><p>Сумма хранится до перезагрузки страницы. Поступления могут относиться к другим неделям. Разница не является расходом.</p>'+
+ '<h2>Прибыль по товарам</h2><strong>'+(known.length?fmt(knownProfit):'—')+'</strong><p>По '+known.length+' из '+sold.length+' артикулов с положительными продажами после возвратов. Расходы товаров без продаж входят только в общий итог.</p><button class="link" data-finitems>Смотреть все товары ↓</button>')+'</div>';
 }
 function profitView(){
  if(profitKey!==currentProfitKey()||profitLoading)return empty('Загружаем финансовый расчёт…');
@@ -386,19 +415,20 @@ function profitView(){
  const selected=allRows.find(r=>r.id===selectedProfitId)||allRows[0];
  if(selected)selectedProfitId=selected.id;
  const rows=allRows.filter(search);
- headers=['Товар','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','Прибыль','На единицу'];
- exportRows=rows.map(r=>[r.article,r.id,r.title,r.sales,r.returns,r.revenue,r.commission,r.acquiring,r.logistics,r.storage,r.fulfillment,r.purchase,r.other,r.profit,r.perUnit,d.currency]);
+ const payable=r=>Math.round((r.pay-r.logistics-r.storage-r.other)*100)/100;
+ headers=['Товар','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','К оплате WB','Прибыль','На единицу'];
+ exportRows=rows.map(r=>[r.article,r.id,r.title,r.sales,r.returns,r.revenue,r.commission,r.acquiring,r.logistics,r.storage,r.fulfillment,r.purchase,r.other,payable(r),r.profit,r.perUnit,d.currency]);
  const tableView=list('Прибыль по артикулам', '<button data-profit-rate class="link">Курс валют</button>',rows,r=>tr([
   product(items[r.id]||r)+(r.allocated?'<small>Часть расходов распределена</small>':''),
   num(r.sales),num(r.returns),fmt(r.revenue),fmt(r.commission),fmt(r.acquiring),fmt(r.logistics),fmt(r.storage),fmt(r.fulfillment),
-  '<button class="link" data-profitcost="'+r.id+'">'+(r.purchase==null?'Указать':fmt(r.purchase))+'</button>',fmt(r.other),
+  '<button class="link" data-profitcost="'+r.id+'">'+(r.purchase==null?'Указать':fmt(r.purchase))+'</button>',fmt(r.other),fmt(payable(r)),
    '<b>'+fmt(r.profit)+'</b>','<button class="link" data-profitselect="'+r.id+'">'+fmt(r.perUnit)+' · Карточка</button>'
  ]));
- return (selected?profitPanel(selected,d,fmt):'')+hero+metrics+warnings+'<details class="gap unitNotes"><summary>Как считается прибыль</summary><p>К перечислению за товар уже учитывает комиссию и эквайринг. Из выплаты вычитаются логистика, хранение, прочие удержания WB, закупка и фулфилмент 80 ₽ за каждую продажу.</p><p>Закупка рассчитывается по введённой стоимости и количеству продаж за вычетом возвратов. Предполагается, что возврат можно продать снова. Расходы без артикула распределяются пропорционально положительной выручке.</p><p>Расчёт не включает налоги и внешнюю рекламу. Сверка с фактическим банковским выводом требует учёта всех корректировок WB.</p></details><div class="gap">'+tableView+'</div>';
+ return (page==='finance'?financeSummary(d,fmt):'')+(selected?profitPanel(selected,d,fmt):'')+hero+metrics+warnings+'<details class="gap unitNotes"><summary>Как считается прибыль</summary><p>К перечислению за товар уже учитывает комиссию и эквайринг. Из выплаты вычитаются логистика, хранение, прочие удержания WB, закупка и фулфилмент 80 ₽ за каждую продажу.</p><p>Закупка рассчитывается по введённой стоимости и количеству продаж за вычетом возвратов. Предполагается, что возврат можно продать снова. Расходы без артикула распределяются пропорционально положительной выручке.</p><p>Расчёт не включает налоги и внешнюю рекламу. Сверка с фактическим банковским выводом требует учёта всех корректировок WB.</p></details><div class="gap">'+tableView+'</div>';
 }
 function profitPanel(r,d,fmt){
  const per=v=>r.net>0&&v!=null?v/r.net:null;
- const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика и перевозка',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['Прибыль',r.profit]];
+ const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика и перевозка',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['К оплате WB',r.pay-r.logistics-r.storage-r.other],['Прибыль',r.profit]];
  return '<section class="profitPanel" id="profitPanel"><div class="row"><h2>Карточка прибыли товара</h2><button class="link" data-profitcost="'+r.id+'">Изменить закупку</button></div>'+
   '<div class="profitPanelHead">'+product({...items[r.id],...r})+'<div class="profitHighlight"><small>Прибыль на единицу</small><strong>'+fmt(r.perUnit)+'</strong><small>За период · '+fmt(r.profit)+'</small></div></div>'+
   table(['Статья','За период','На единицу'],entries.map(([k,v])=>tr([k==='Прибыль'?'<b>Прибыль</b>':k,fmt(v),fmt(per(v))])))+
@@ -415,7 +445,7 @@ function profitDetail(id){
  const r=profitData?.rows.find(x=>x.id===id);if(!r)return;
  const currency=profitData.currency,fmt=n=>n==null?'—':num(n,2)+' '+(currency==='KGS'?'сом':currency==='RUB'?'₽':e(currency));
  const per=n=>r.net>0&&n!=null?n/r.net:null;
- const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['Прибыль',r.profit]];
+ const entries=[['Выручка',r.revenue],['Комиссия WB',r.commission],['Эквайринг',r.acquiring],['Выплата за товар',r.pay],['Логистика',r.logistics],['Хранение',r.storage],['Фулфилмент',r.fulfillment],['Закупка',r.purchase],['Другие удержания WB',r.other],['К оплате WB',r.pay-r.logistics-r.storage-r.other],['Прибыль',r.profit]];
  dialog('На единицу · WB '+id,'<p>'+e(r.title||items[id]?.title||'')+'</p><small>Среднее за период по '+num(r.net)+' шт. после возвратов. Фулфилмент начисляется за каждую продажу.</small>'+
   table(['Статья','За период','На единицу'],entries.map(([k,v])=>tr([k,fmt(v),fmt(per(v))])))+
   (r.allocated?notice('Часть расходов распределена между артикулами по выручке.'): '')+
@@ -478,9 +508,10 @@ function render(){
  $('actions').innerHTML=['settings','ship','funnel','goods'].includes(page)?'':'<div class="tabs">'+[7,14,30,90].map(n=>'<button data-period="'+n+'" class="'+(period===n?'selected':'')+'">'+n+' дн.</button>').join('')+'</div><button id="dates">'+date(start)+' — '+date(end)+'</button>';
  const errors=Object.entries(data.errors).filter(([k,v])=>v).map(([k,v])=>({funnel:'Воронка',prices:'Прайс',sales:'Продажи',ship:'Поставки',media:'Фото'}[k]+' · '+v));
  $('warning').textContent=errors.length?errors.join(' / ')+'. Показаны последние доступные данные.':'';
- $('view').innerHTML=(!cache.sales&&['home','sales','cost'].includes(page))?empty('Ожидаем статистику продаж WB'):({home:overview,profit:profitView,units:unitReport,sales:overview,goods:catalog,cost:catalog,trial:trialView,funnel:catalog,ads,ship:shipments,settings})[page]();
- if(page==='profit'&&!profitLoading&&(profitKey!==currentProfitKey()||Date.now()-profitAt>120000))readProfit();
+ $('view').innerHTML=(!cache.sales&&['home','sales','cost'].includes(page))?empty('Ожидаем статистику продаж WB'):({home:overview,finance:profitView,profit:profitView,units:unitReport,sales:overview,goods:catalog,cost:catalog,trial:trialView,funnel:catalog,ads,ship:shipments,settings})[page]();
+ if(['profit','finance'].includes(page)&&!profitLoading&&(profitKey!==currentProfitKey()||Date.now()-profitAt>120000))readProfit();
  if(page==='trial'&&!trialLoading&&Date.now()-trialLoadedAt>120000)readTrial();
+ if($('bankForm'))$('bankForm').onsubmit=ev=>{ev.preventDefault();const v=ev.target.elements.received.value,k=[start,end,profitData.currency].join('/');if(v==='')bankEntries.delete(k);else bankEntries.set(k,+v);render()};
  if($('trialMode'))$('trialMode').onchange=ev=>{trialMode=ev.target.value;pg=0;render()};
  if(page==='units'&&!unitLoading&&!unitError&&Date.now()-unitLoadedAt>60000)readUnits();
  if($('q'))$('q').oninput=ev=>{q=ev.target.value;let pos=ev.target.selectionStart;pg=0;render();$('q').focus({preventScroll:true});$('q').setSelectionRange(pos,pos)};
@@ -488,12 +519,20 @@ function render(){
  if($('csv'))$('csv').onclick=download;
 }
 function download(){
- let h=page==='profit'?['Артикул продавца','WB','Название','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','Прибыль','На единицу','Валюта']:page==='trial'?['Дата МСК','WB','Артикул','Название','Операция','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB','Эквайринг','Валюта']:page==='ship'?['Товар','WB','Артикул продавца','Шт.','Статус','МСК','Поставка','Задание']:page==='units'?['Артикул продавца','WB',...headers.slice(1)]:page==='sales'?headers:['Товар','WB','Артикул продавца',...headers.slice(1)];
+ let h=['profit','finance'].includes(page)?['Артикул продавца','WB','Название','Продано','Возвраты','Выручка','Комиссия WB','Эквайринг','Логистика','Хранение','Фулфилмент','Закупка','Другие удержания','К оплате WB','Прибыль','На единицу','Валюта']:page==='trial'?['Дата МСК','WB','Артикул','Название','Операция','Цена покупателя','Цена продавца','Логистика','Перевозка и обработка','Хранение','Комиссия WB','Эквайринг','Валюта']:page==='ship'?['Товар','WB','Артикул продавца','Шт.','Статус','МСК','Поставка','Задание']:page==='units'?['Артикул продавца','WB',...headers.slice(1)]:page==='sales'?headers:['Товар','WB','Артикул продавца',...headers.slice(1)];
  let csv=[h,...exportRows].map(r=>r.map(x=>'"'+(typeof x==='number'?String(Math.round(x*100)/100).replace('.',','):String(x??'').replace(/^[\s]*[=+@-]/,"'$&")).replaceAll('"','""')+'"').join(';')).join('\r\n');
  let a=document.createElement('a');a.download='Lumo-'+page+'-'+data.today+'.csv';a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
+function lastWeek(){end=shift(data.today,-((new Date(data.today).getUTCDay()+6)%7)-1);start=shift(end,-6)}
 function route(){
  let [k,f]=location.hash.slice(1).split('/');page=Object.hasOwn(pages,k)?k:'home';filter=page==='ship'?'active':(['low','leak'].includes(f)?f:'');pg=0;q=sort=supply='';single=false;
+ if(page==='finance'){
+  const [,week,total,received]=location.hash.slice(1).split('/');
+  start=/^\d{4}-\d\d-\d\d$/.test(week)&&Number.isFinite(Date.parse(week))?week:'';
+  end=start?shift(start,6):'';period=0;
+  if(start&&Number.isFinite(+total)&&Number.isFinite(+received))reportLink={date:start,total:+total,received:+received};
+  if(data.today&&!start)lastWeek()
+ }
  if(data.today){build();render()}window.scrollTo(0,0)
 }
 onhashchange=route;
@@ -502,6 +541,8 @@ document.addEventListener('click',ev=>{
  if(ev.target.closest('details,dialog,a'))return;
  const el=ev.target.closest('button,[data-id]');if(!el)return;
  const d=el.dataset;
+ if('finitems' in d){$('q')?.closest('section')?.scrollIntoView();return}
+ if(d.week){const next=shift(start,+d.week);if(next<shift(data.today,-89)||next>data.today)return toast('За пределами доступного периода');start=next;end=shift(start,6)>data.today?data.today:shift(start,6);period=0;pg=0;build();render();return}
  if('profitRate' in d)return profitRate();
  if(d.profitselect){selectedProfitId=+d.profitselect;render();$('profitPanel')?.scrollIntoView({behavior:'smooth',block:'start'});return}
  if(d.profitdetail)return profitDetail(+d.profitdetail);
@@ -521,7 +562,7 @@ document.addEventListener('pointermove',ev=>{const tip=document.querySelector('.
 async function load(force=false){
  if(inflight)return;inflight=true;
  try{
- if(force){await api('sync',{});if(page==='units')await readUnits();if(page==='trial')await readTrial();if(page==='profit')await readProfit();toast('Запрошено обновление. Отчёты учитывают лимиты WB.')}
+ if(force){await api('sync',{});if(page==='units')await readUnits();if(page==='trial')await readTrial();if(['profit','finance'].includes(page))await readProfit();toast('Запрошено обновление. Отчёты учитывают лимиты WB.')}
  let s=await api('state');
  const key=JSON.stringify([s.today,s.sync,s.times,s.errors,s.pending,s.settings]);
  $('stamp').innerHTML='<span class="dot"></span>WB · '+(s.busy?'синхронизация':date(s.sync,true))+'<small>Отправления · МСК</small>';
@@ -529,7 +570,7 @@ async function load(force=false){
  if(!force&&key===lastRender){warning.textContent=warning.textContent.startsWith('Не удалось обновить')?'':warning.textContent;return}
  if($('modal').open||document.activeElement?.matches('input,select')||($('adsForm')&&page==='ads'&&lastRender))return;
  await Promise.all(Object.keys(s.times).map(async k=>{if(k!=='finance'&&s.times[k]&&cache[k]?.time!==s.times[k])cache[k]=await api(k)}));
- data=s;if(!end||period){end=s.today;start=shift(end,1-period)}
+ data=s;if(page==="finance"&&!end)lastWeek();if(!end||period){end=s.today;start=shift(end,1-period)}
  lastRender=key;build();render()
  }catch(err){console.error(err);$('warning').textContent='Не удалось обновить кабинет. Проверьте локальный сервер.'}finally{inflight=false}
 }

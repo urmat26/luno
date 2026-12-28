@@ -58,3 +58,9 @@ body:not(.locked)>#gate,.locked>aside,.locked>main,.locked>#toast,.locked>dialog
 .profitHighlight strong,.profitHighlight small{display:block}.profitHighlight strong{font-size:26px;letter-spacing:-.7px}
 .profitPanel td:last-child,.profitPanel th:last-child{text-align:right}
 .profitPanel>small{display:block;margin-top:12px}
+.finWeek{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.finGrid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(260px,1fr);gap:16px;margin-top:16px;align-items:start}
+.finGrid section{min-width:0}.finGrid p{font-size:14px;color:#49625e;line-height:1.55;margin:14px 0 20px}
+.finGrid strong{font-size:24px;color:#116657}.finGrid td:first-child{white-space:normal}.finGrid td:last-child{text-align:right}
+.finGrid tr:nth-last-child(4),.finGrid tr:last-child{background:#e8f7f1}
+@media(max-width:950px){.finGrid{grid-template-columns:1fr}}

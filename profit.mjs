@@ -29,7 +29,7 @@ function calculate(details,settings,cfg,currency,from,to,complete){
    r.revenue+=f.sign*Math.abs(cash(f.retail));r.pay+=f.sign*Math.abs(cash(f.pay));
   }else if(f.sign&&f.pay)common.pay+=f.sign*Math.abs(cash(f.pay));
   r.commission+=cash(f.commission);r.acquiring+=cash(f.acquiring);
-  r.logistics+=cash(f.logistics);r.storage+=cash(f.storage);
+  r.logistics+=cash(f.logistics)+cash(f.transport);r.storage+=cash(f.storage);
   // WB records deductions and additional payments with their accounting signs.
   r.other+=cash(f.penalty)+cash(f.acceptance)+cash(f.deduction)+cash(f.additional)+cash(f.schedule);
   if(f.sign)r.other+=f.sign*(cash(f.cashback)+cash(f.cashbackCommission));
